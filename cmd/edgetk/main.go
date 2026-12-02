@@ -382,7 +382,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.24  24 Nov 2026")
+		fmt.Println("EDGE Toolkit v1.5.25  02 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -10425,12 +10425,12 @@ Subcommands:
 			*alg = "SLH-DSA"
 		} else if strings.Contains(s, "BN256I") {
 			*alg = "BN256I"
-		} else if strings.Contains(s, "BN256") {
-			*alg = "BN256"
 		} else if strings.Contains(s, "BN256SIGN") {
 			*alg = "BN256SIGN"
 		} else if strings.Contains(s, "BN256ENCRYPT") {
 			*alg = "BN256ENCRYPT"
+		} else if strings.Contains(s, "BN256") {
+			*alg = "BN256"
 		} else if strings.Contains(s, "BLS12381I") {
 			*alg = "BLS12381I"
 		} else if strings.Contains(s, "BLS12381SIGN") {
@@ -10455,22 +10455,6 @@ Subcommands:
 			*alg = "ML-DSA"
 		} else if strings.Contains(s, "LMS SECRET") || strings.Contains(s, "LMS PUBLIC") || strings.Contains(s, "LMS CERTIFICATE") || strings.Contains(s, "LMS CERTIFICATE REQUEST") {
 			*alg = "LMS"
-		} else if strings.Contains(s, "NUMS") {
-			*alg = "NUMS"
-		} else if strings.Contains(s, "ANSSI") {
-			*alg = "ANSSI"
-		} else if strings.Contains(s, "KOBLITZ") {
-			*alg = "KOBLITZ"
-		} else if strings.Contains(s, "TOM") {
-			*alg = "TOM"
-		} else if strings.Contains(s, "E-521") {
-			*alg = "E-521"
-		} else if strings.Contains(s, "M-511") {
-			*alg = "M-511"
-		} else if strings.Contains(s, "KG") {
-			*alg = "KG"
-		} else if strings.Contains(s, "BIGN") {
-			*alg = "BIGN"
 		} else if strings.Contains(s, "ECKCDSA PRIVATE") {
 			*alg = "ECKCDSA"
 		} else if strings.Contains(s, "ECGDSA PRIVATE") {
@@ -10483,6 +10467,22 @@ Subcommands:
 			*alg = "ED448"
 		} else if strings.Contains(s, "X448 PRIVATE") {
 			*alg = "X448"
+		} else if strings.Contains(s, "-----BEGIN KG") {
+			*alg = "KG"
+		} else if strings.Contains(s, "-----BEGIN BIGN") {
+			*alg = "BIGN"
+		} else if strings.Contains(s, "-----BEGIN NUMS") {
+			*alg = "NUMS"
+		} else if strings.Contains(s, "-----BEGIN ANSSI") {
+			*alg = "ANSSI"
+		} else if strings.Contains(s, "-----BEGIN KOBLITZ") {
+			*alg = "KOBLITZ"
+		} else if strings.Contains(s, "-----BEGIN TOM") {
+			*alg = "TOM"
+		} else if strings.Contains(s, "-----BEGIN E-521") {
+			*alg = "E-521"
+		} else if strings.Contains(s, "-----BEGIN M-511") {
+			*alg = "M-511"
 		} else if strings.Contains(s, "PRIVATE") {
 			block, _ := pem.Decode(b)
 			if block == nil {
@@ -24098,8 +24098,7 @@ Subcommands:
 			buf2.WriteString(fmt.Sprintf("%8sVersion: %d (0x%x) \n", "", v, v))
 			buf2.WriteString(fmt.Sprintf("%8sSubject\n            ", ""))
 			printName(attrs, &buf2)
-			buf2.WriteString(fmt.Sprintf("%8sPublic Key Algorithm: %s \n", "",
-				getAlgorithmName(ed521CSR.TBSCertificationRequest.SubjectPKInfo.Algorithm.Algorithm.String())))
+			buf2.WriteString(fmt.Sprintf("%8sCurve: E-521 \n", ""))
 
 			pub := ed521CSR.TBSCertificationRequest.SubjectPKInfo.PublicKey.Bytes
 			buf2.WriteString(fmt.Sprintf("%8sPub\n", ""))
