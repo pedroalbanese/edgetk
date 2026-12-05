@@ -382,7 +382,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.25  02 Dec 2026")
+		fmt.Println("EDGE Toolkit v1.5.26  05 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -863,7 +863,7 @@ Subcommands:
 		}
 	}
 
-	if (*tcpip == "server" || *tcpip == "client") && (*alg == "sm2") && (*key != "") && *pwd2 == "" {
+	if *tcpip == "server" && *alg == "sm2" && *key != "" && *pwd2 == "" {
 		file, err := os.Open(*cakey)
 		if err != nil {
 			log.Fatal(err)
