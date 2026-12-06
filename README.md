@@ -110,6 +110,7 @@ Multi-purpose cross-platform hybrid cryptography tool for symmetric and asymmetr
 79. US FIPS 203 Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM)
 80. US FIPS 204 Module-Lattice-Based Digital Signature Standard (ML-DSA)
 81. US FIPS 205 Stateless Hash-Based Digital Signature Standard (SLH-DSA)
+82. draft-ietf-tls-mldsa-03 Use of ML-DSA in TLS 1.3
 
 </details>
 
@@ -260,8 +261,8 @@ Check the [Technical Guideline](http://albanese.atwebpages.com/directrix/) and t
     | EC-ElGamal          | O   | O   |     |         | O        |     |
     | Schnorr             |     |     |     | O       |          |     |
     | ML-DSA/KEM          |     |     |     | O       | O        | O   |
-    | SLH-DSA             | O   |     |     | O       |          | O   |
-    | LMS                 |     |     |     | O       |          | O   |
+    | SLH-DSA             | O   |     |     | O       |          |     |
+    | LMS                 |     |     |     | O       |          |     |
 
 - **Subjacent Elliptic Curves:**
 
@@ -1289,22 +1290,22 @@ The ZKP for bilinear curves (like BLS12-381) is a non-interactive protocol (NIZK
 
 #### Post-Quantum Digital Signature with ML-DSA or SLH-DSA:
 ```sh
-edgetk -pkey keygen -algorithm [ml-dsa|slh-dsa] -prv Private.pem -pub Public.pem
-edgetk -pkey sign -key Private.pem -pass "pass" -signature sign.txt FILE
-edgetk -pkey verify -key Public.pem -signature sign.txt FILE
+edgetk -pkey keygen -algorithm [ml-dsa|slh-dsa|lms] -prv Private.pem -pub Public.pem
+edgetk -pkey sign -key Private.pem -pass "pass" -signature sign.bin FILE
+edgetk -pkey verify -key Public.pem -signature sign.bin FILE
 ```
 #### Post-Quantum Key Encapsulation Mechanism (ML-KEM):
 ```sh
-edgetk -pkey keygen -algorithm ml-kem -prv Private.pem -pub Public.pem
-edgetk -pkey wrapkey -key Public.pem -cipher cipher.txt
-edgetk -pkey unwrapkey -key Private.pem -pass "pass" -cipher cipher.txt
+edgetk -pkey keygen -algorithm ml-kem -prv Private.pem -pub Public.pem 
+edgetk -pkey wrapkey -key Public.pem -cipher cipher.bin
+edgetk -pkey unwrapkey -key Private.pem -pass "pass" -cipher cipher.bin
 ```
 
 <details><summary>PQC Public Key Infrastructure (PKI)</summary>  
 
 #### Key Generation:
 ```sh
-edgetk -pkey keygen -algorithm [ml-dsa|slh-dsa] -prv CAPrivate.pem -pub CAPublic.pem
+edgetk -pkey keygen -algorithm ml-dsa -prv CAPrivate.pem -pub CAPublic.pem
 ```
 #### Self-Signed Certificate Generation:
 ```sh
@@ -1612,14 +1613,14 @@ echo $?
 ```
 #### Hex Encoder/Decoder:
 ```sh
-./edgetk -hex enc < file.ext > file.hex
-./edgetk -hex dec < file.hex > file.ext
+./edgetk -hex enc  < file.ext > file.hex
+./edgetk -hex dec  < file.hex > file.ext
 ./edgetk -hex dump < file.ext
 ```
 #### Base32/64 Encoder/Decoder:
 ```sh
 ./edgetk -base32 enc [-wrap 0] [-nopad] < file.ext > file.b32
-./edgetk -base32 dec [-nopad] < file.b32 > file.ext
+./edgetk -base32 dec [-nopad]           < file.b32 > file.ext
 ```
 #### Try:
 ```
