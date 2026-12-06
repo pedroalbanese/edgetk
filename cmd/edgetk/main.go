@@ -12485,7 +12485,7 @@ Subcommands:
 				os.Exit(1)
 			}
 
-			if err := SaveSignatureToPEM(signature, *sig); err != nil {
+			if err := SaveSignature(signature, *sig); err != nil {
 				fmt.Println("Error saving signature:", err)
 				os.Exit(1)
 			}
@@ -12496,25 +12496,19 @@ Subcommands:
 				os.Exit(1)
 			}
 
-			msg, err := ioutil.ReadAll(inputfile)
+			msg, err := io.ReadAll(inputfile)
 			if err != nil {
 				fmt.Println("Error reading message:", err)
 				os.Exit(1)
 			}
 
-			sigBytes, err := ioutil.ReadFile(*sig)
+			sigBytes, err := os.ReadFile(*sig)
 			if err != nil {
 				fmt.Println("Error reading signature file:", err)
 				os.Exit(1)
 			}
 
-			block, _ := pem.Decode(sigBytes)
-			if block == nil {
-				fmt.Println("Error decoding signature PEM")
-				os.Exit(1)
-			}
-
-			err = VerifyMLDSA(pk, block.Bytes, msg)
+			err = VerifyMLDSA(pk, sigBytes, msg)
 			if err != nil {
 				fmt.Println("Error verifying signature:", err)
 				os.Exit(1)
@@ -26113,84 +26107,52 @@ func generateKeyPair(privPath, pubPath string) {
 }
 
 func signMessage(input io.Reader, keyPath string) {
-	messageBytes, err := ioutil.ReadAll(input)
+	messageBytes, err := io.ReadAll(input)
 	if err != nil {
 		log.Fatal(err)
 	}
-	params := parameters.MakeSphincsPlusSHAKE256256fRobust(true)
 
 	privateKeyBytes, err := readKeyFromPEM(keyPath, true)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	deserializedSK, err := sphincs.DeserializeSK(params, privateKeyBytes)
+	signature, err := SignSLH(privateKeyBytes, bytes.NewReader(messageBytes))
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	sk := deserializedSK
-	signature := sphincs.Spx_sign(params, messageBytes, sk)
-
-	serializedSignature, err := signature.SerializeSignature()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	block := &pem.Block{
-		Type:  "SLH-DSA SIGNATURE",
-		Bytes: serializedSignature,
-	}
-	pemSignature := pem.EncodeToMemory(block)
 	if *sig != "" {
-		err = ioutil.WriteFile(*sig, []byte(pemSignature), 0644)
-		if err != nil {
+		if err := os.WriteFile(*sig, signature, 0644); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Printf("Signature saved to %s\n", *sig)
 	} else {
-		fmt.Printf("%s\n", pemSignature)
+		os.Stdout.Write(signature)
 	}
 }
 
 func verifySignature(input io.Reader, keyPath, sigPath string) {
-	messageBytes, err := ioutil.ReadAll(input)
+	messageBytes, err := io.ReadAll(input)
 	if err != nil {
 		log.Fatal(err)
 	}
-	params := parameters.MakeSphincsPlusSHAKE256256fRobust(true)
 
 	publicKeyBytes, err := readKeyFromPEM(keyPath, false)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	deserializedPK, err := sphincs.DeserializePK(params, publicKeyBytes)
+	signatureBytes, err := os.ReadFile(sigPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	pk := deserializedPK
-
-	signatureBytes, err := ioutil.ReadFile(sigPath)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	decodedSignature, _ := pem.Decode(signatureBytes)
-	deserializedSignature, err := sphincs.DeserializeSignature(params, decodedSignature.Bytes)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	signature := deserializedSignature
-
-	if sphincs.Spx_verify(params, messageBytes, signature, pk) {
-		fmt.Println("Verified: true")
-	} else {
+	if err := VerifySLH(publicKeyBytes, signatureBytes, messageBytes); err != nil {
 		fmt.Println("Verified: false")
 		os.Exit(1)
 	}
+	fmt.Println("Verified: true")
 }
 
 func SignSLH(sk []byte, msgInput io.Reader) ([]byte, error) {
@@ -26454,26 +26416,16 @@ func signLMS(message []byte, privBytes []byte) ([]byte, error) {
 	}
 
 	sigBytes, _ := sig.ToBytes()
-	blockSig := &pem.Block{
-		Type:  "LMS SIGNATURE",
-		Bytes: sigBytes,
-	}
-
-	return pem.EncodeToMemory(blockSig), nil
+	return sigBytes, nil 
 }
 
-func verifyLMS(pubBytes, sigPEM, msg []byte) error {
+func verifyLMS(pubBytes, sigBytes, msg []byte) error {
 	pub, err := lms.LmsPublicKeyFromBytes(pubBytes)
 	if err != nil {
 		return fmt.Errorf("failed to import LMS public key: %v", err)
 	}
 
-	blockSig, _ := pem.Decode(sigPEM)
-	if blockSig == nil || blockSig.Type != "LMS SIGNATURE" {
-		return fmt.Errorf("invalid LMS signature PEM")
-	}
-
-	signature, err := lms.LmsSignatureFromBytes(blockSig.Bytes)
+	signature, err := lms.LmsSignatureFromBytes(sigBytes)
 	if err != nil {
 		return fmt.Errorf("failed to import LMS signature: %v", err)
 	}
@@ -28809,11 +28761,6 @@ func WrapKey(pk []byte) error {
 		return fmt.Errorf("invalid public key size: %d", len(pk))
 	}
 
-	ciphertextBlock := &pem.Block{
-		Type:  "ML-KEM ENCAPSULATED KEY",
-		Bytes: ct,
-	}
-
 	var writer io.Writer
 	if *cph == "" {
 		writer = os.Stdout
@@ -28826,8 +28773,8 @@ func WrapKey(pk []byte) error {
 		writer = file
 	}
 
-	if err := pem.Encode(writer, ciphertextBlock); err != nil {
-		return fmt.Errorf("error encoding ciphertext to PEM: %v", err)
+	if _, err := writer.Write(ct); err != nil {
+		return fmt.Errorf("error writing ciphertext: %v", err)
 	}
 
 	fmt.Println("Shared=", hex.EncodeToString(ss))
@@ -28835,13 +28782,9 @@ func WrapKey(pk []byte) error {
 }
 
 func UnwrapKey(sk []byte, cipherFile string) ([]byte, error) {
-	ciphertext, err := ioutil.ReadFile(cipherFile)
+	ciphertext, err := os.ReadFile(cipherFile)
 	if err != nil {
 		return nil, fmt.Errorf("error reading wrapped key file: %v", err)
-	}
-	block, _ := pem.Decode(ciphertext)
-	if block == nil {
-		return nil, fmt.Errorf("failed to decode PEM block")
 	}
 
 	// O sk aqui é o seed de 64 bytes (dk.Bytes())
@@ -28850,11 +28793,11 @@ func UnwrapKey(sk []byte, cipherFile string) ([]byte, error) {
 		// Tenta 768 primeiro (mais comum). Se falhar, tenta 1024.
 		dk, err := mlkem.NewDecapsulationKey768(sk)
 		if err == nil {
-			return dk.Decapsulate(block.Bytes)
+			return dk.Decapsulate(ciphertext)
 		}
 		dk1024, err := mlkem.NewDecapsulationKey1024(sk)
 		if err == nil {
-			return dk1024.Decapsulate(block.Bytes)
+			return dk1024.Decapsulate(ciphertext)
 		}
 		return nil, fmt.Errorf("failed to create decapsulation key from seed")
 	default:
@@ -28934,21 +28877,15 @@ func VerifyMLDSA(pkBytes []byte, signature []byte, msg []byte) error {
 	return mldsa.Verify(pk, msg, signature, nil)
 }
 
-func SaveSignatureToPEM(signature []byte, filename string) error {
-	signatureBlock := &pem.Block{
-		Type:  "ML-DSA SIGNATURE",
-		Bytes: signature,
+func SaveSignature(signature []byte, filename string) error {
+	if len(signature) == 0 {
+		return fmt.Errorf("empty signature")
 	}
-
 	if filename == "" {
-		err := pem.Encode(os.Stdout, signatureBlock)
-		if err != nil {
-			return fmt.Errorf("error encoding signature to PEM: %v", err)
-		}
-		return nil
+		_, err := os.Stdout.Write(signature)
+		return err
 	}
-
-	return savePEMToFile(filename, signatureBlock, false)
+	return os.WriteFile(filename, signature, 0644)
 }
 
 type PKCS8Key struct{}
