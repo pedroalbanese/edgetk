@@ -29,6 +29,8 @@ import (
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/md5"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/rc4"
 	"crypto/rsa"
@@ -129,8 +131,6 @@ import (
 	"github.com/pedroalbanese/crypto/hc256"
 	"github.com/pedroalbanese/crypto/serpent"
 	"github.com/pedroalbanese/crypton"
-	"github.com/pedroalbanese/crystals-go/crystals-dilithium"
-	"github.com/pedroalbanese/crystals-go/crystals-kyber"
 	"github.com/pedroalbanese/cubehash"
 	"github.com/pedroalbanese/cubehash256"
 	"github.com/pedroalbanese/curupira1"
@@ -139,8 +139,6 @@ import (
 	"github.com/pedroalbanese/curve448/x448"
 	"github.com/pedroalbanese/e2"
 	"github.com/pedroalbanese/e521"
-	"github.com/pedroalbanese/eac"
-	elgamalphp "github.com/pedroalbanese/eac/elgamal"
 	"github.com/pedroalbanese/eax"
 	"github.com/pedroalbanese/ecb"
 	"github.com/pedroalbanese/ecgdsa"
@@ -185,7 +183,6 @@ import (
 	"github.com/pedroalbanese/magenta"
 	"github.com/pedroalbanese/makwa-go"
 	"github.com/pedroalbanese/mars"
-	"github.com/pedroalbanese/matrixgl"
 	"github.com/pedroalbanese/md6"
 	"github.com/pedroalbanese/noekeon"
 	"github.com/pedroalbanese/ocb"
@@ -3506,65 +3503,6 @@ Subcommands:
 		os.Exit(0)
 	}
 
-	if *crypt != "" && (*cph == "anubis") && (strings.ToUpper(*mode) == "EAC") {
-		var keyHex string
-		keyHex = *key
-		var key []byte
-		var err error
-		if keyHex == "" {
-			key = make([]byte, *length/8)
-			_, err = io.ReadFull(rand.Reader, key)
-			if err != nil {
-				log.Fatal(err)
-			}
-			fmt.Fprintln(os.Stderr, "Key=", hex.EncodeToString(key))
-		} else {
-			key, err = hex.DecodeString(keyHex)
-			if err != nil {
-				log.Fatal(err)
-			}
-			if len(key) < 16 || len(key) > 40 {
-				log.Fatal("Invalid key size.")
-			}
-		}
-		aead, err := eac.NewEAC(key)
-
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		buf := bytes.NewBuffer(nil)
-		io.Copy(buf, inputfile)
-		msg := buf.Bytes()
-
-		if *crypt == "enc" {
-			nonce := make([]byte, aead.NonceSize(), aead.NonceSize()+len(msg)+aead.Overhead())
-
-			if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-				log.Fatal(err)
-			}
-			nonce[0] &= 0x7F
-
-			out := aead.Seal(nonce, nonce, msg, []byte(*info))
-			fmt.Printf("%s", out)
-
-			os.Exit(0)
-		}
-
-		if *crypt == "dec" {
-			nonce, msg := msg[:aead.NonceSize()], msg[aead.NonceSize():]
-
-			out, err := aead.Open(nil, nonce, msg, []byte(*info))
-			if err != nil {
-				log.Fatal(err)
-			}
-			fmt.Printf("%s", out)
-
-			os.Exit(0)
-		}
-		os.Exit(0)
-	}
-
 	if *crypt != "" && (*cph == "kalyna256_256" || *cph == "kalyna256_512" || *cph == "kalyna512_512" || *cph == "threefish" || *cph == "threefish256" || *cph == "threefish512" || *cph == "threefish1024" || *cph == "shacal2") && (strings.ToUpper(*mode) == "EAX") {
 		var keyHex string
 		keyHex = *key
@@ -6368,8 +6306,6 @@ Subcommands:
 					*alg = "SCHNORR"
 				} else if strings.Contains(block.Type, "ELGAMAL") {
 					*alg = "ELGAMAL"
-				} else if strings.Contains(block.Type, "MATRIX") {
-					*alg = "MATRIX"
 				}
 			}
 		}
@@ -10779,7 +10715,7 @@ Subcommands:
 
 	var validity string
 
-	if (strings.ToUpper(*alg) == "ML-DSA" || strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "BN256I" || strings.ToUpper(*alg) == "BLS12381I" || strings.ToUpper(*alg) == "LMS") && (*pkey == "certgen" || *pkey == "req" || *pkey == "x509" || *pkey == "crl") {
+	if (strings.ToUpper(*alg) == "ML-DSA") && (*pkey == "certgen" || *pkey == "req" || *pkey == "x509" || *pkey == "crl") {
 		if *pkey == "certgen" || *pkey == "req" {
 			if *subj == "" {
 				println("You are about to be asked to enter information \nthat will be incorporated into your certificate.")
@@ -10840,803 +10776,6 @@ Subcommands:
 				fmt.Print("Validity (in Days): ")
 				fmt.Scanln(&validity)
 			}
-		}
-	}
-
-	if (*pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "text" || *pkey == "crl" || *pkey == "validate") && strings.ToUpper(*alg) == "SLH-DSA" {
-		if *pkey == "certgen" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			params := parameters.MakeSphincsPlusSHAKE256256fRobust(true)
-			deserializedSK, err := sphincs.DeserializeSK(params, sk)
-			if err != nil {
-				log.Fatal(err)
-			}
-			pk := append(deserializedSK.PKseed, deserializedSK.PKroot...)
-
-			ca := NewCA(sk, pk, validity)
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			certificate, err := ca.IssueCertificate(subject, email, pk, sk, true, validity)
-			if err != nil {
-				fmt.Println("Error issuing certificate:", err)
-				return
-			}
-
-			err = SaveCertificateToPEM(certificate, *cert)
-			if err != nil {
-				fmt.Println("Error saving certificate:", err)
-				return
-			}
-
-			fmt.Println("Certificate issued and saved successfully.")
-			os.Exit(0)
-		} else if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the CRL: %v", err)
-			}
-
-			PrintCRLInfo(crl)
-			os.Exit(0)
-		}
-		if *pkey == "fingerprint" && *key != "" {
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-			fingerprint := calculateFingerprint(keyBytes)
-			fmt.Printf("Fingerprint: %s\n", fingerprint)
-			os.Exit(0)
-		}
-		if *pkey == "randomart" && *key != "" {
-			pubFile, err := os.Open(*key)
-			if err != nil {
-				fmt.Println("Error opening public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			fmt.Printf("SLH-DSA 256-bit\n")
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting public key file info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-			os.Exit(0)
-		} else if *pkey == "check" && *crl == "" {
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading the certificate:", err)
-				return
-			}
-
-			err = VerifyCertificate(certificate, pk)
-			if err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(1)
-			} else {
-				fmt.Println("Verified: true")
-				os.Exit(0)
-			}
-		} else if *pkey == "text" && *cert != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				csr, err := ReadCSRFromPEM(*cert)
-				if err != nil {
-					fmt.Println("Error loading certificate or CSR:", err)
-					return
-				}
-				PrintInfo(csr)
-			} else {
-				PrintInfo(certificate)
-			}
-			os.Exit(0)
-		} else if *pkey == "req" {
-			caPrivateKey, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			params := parameters.MakeSphincsPlusSHAKE256256fRobust(true)
-			deserializedSK, err := sphincs.DeserializeSK(params, caPrivateKey)
-			if err != nil {
-				log.Fatal(err)
-			}
-			publicKey := append(deserializedSK.PKseed, deserializedSK.PKroot...)
-
-			csr, err := CreateCSR(subject, email, publicKey, caPrivateKey)
-			if err != nil {
-				log.Fatalf("Failed to create CSR: %v", err)
-			}
-
-			err = SaveCSRToPEM(csr, *cert)
-			if err != nil {
-				log.Fatalf("Failed to save CSR: %v", err)
-			}
-
-			fmt.Println("CSR created and saved to", *cert)
-			os.Exit(0)
-		} else if *pkey == "x509" {
-			caPrivateKey, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			caCert, err := ReadCertificateFromPEM(*root)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			csr, err := ReadCSRFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CSR: %v", err)
-			}
-
-			ca := &CA{
-				PrivateKey:  caPrivateKey,
-				Certificate: *caCert,
-			}
-
-			signedCert, err := SignCSR(csr, ca, caPrivateKey, validity)
-			if err != nil {
-				log.Fatalf("Failed to sign CSR: %v", err)
-			}
-
-			var outputFilename string
-			if flag.Arg(0) == "" {
-				outputFilename = "stdout"
-			} else {
-				outputFilename = flag.Arg(0)
-			}
-
-			err = SaveCertificateToPEM(signedCert, outputFilename)
-			if err != nil {
-				log.Fatalf("Failed to save certificate: %v", err)
-			}
-
-			fmt.Fprintf(os.Stderr, "Certificate signed and saved to %s\n", outputFilename)
-			os.Exit(0)
-		} else if *pkey == "crl" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading private key:", err)
-				return
-			}
-
-			params := parameters.MakeSphincsPlusSHAKE256256fRobust(true)
-			deserializedSK, err := sphincs.DeserializeSK(params, sk)
-			if err != nil {
-				log.Fatal(err)
-			}
-			pk := append(deserializedSK.PKseed, deserializedSK.PKroot...)
-
-			cert, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			ca := NewCA(sk, pk, validity)
-
-			crl, err := NewCRL(ca, *crl, validity)
-			if err != nil {
-				fmt.Println("Error generating CRL:", err)
-				return
-			}
-
-			revokedSerials, err := readRevokedSerials(flag.Arg(0))
-			if err != nil {
-				fmt.Printf("Error reading revoked serial numbers: %v\n", err)
-				return
-			}
-
-			for _, serial := range revokedSerials {
-				crl.RevokeCertificate(serial)
-			}
-
-			if err := crl.Sign(ca, cert); err != nil {
-				fmt.Printf("Error signing CRL: %v\n", err)
-				return
-			}
-
-			var outputFile string
-			if len(flag.Args()) > 0 {
-				outputFile = flag.Arg(1)
-			}
-
-			if err := SaveCRLToPEM(crl, outputFile); err != nil {
-				fmt.Printf("Error saving CRL: %v\n", err)
-				return
-			}
-
-			fmt.Println("CRL generated and saved successfully.")
-			os.Exit(0)
-		} else if *pkey == "validate" {
-			certToValidate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Printf("Error reading certificate: %v\n", err)
-				return
-			}
-
-			readCRL, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				return
-			}
-
-			if readCRL.IsRevoked(certToValidate.SerialNumber) {
-				fmt.Println("The certificate has been revoked")
-				os.Exit(1)
-			} else {
-				fmt.Println("The certificate is not revoked")
-				os.Exit(0)
-			}
-		} else if *pkey == "check" && *crl != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading certificate:", err)
-				return
-			}
-
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				os.Exit(1)
-			}
-
-			if err := CheckCRL(crl, certificate.PublicKey); err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(3)
-			}
-
-			fmt.Println("Verified: true")
-			os.Exit(0)
-		}
-	}
-
-	if (*pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "text" || *pkey == "crl" || *pkey == "validate") && strings.ToUpper(*alg) == "LMS" {
-		if *pkey == "certgen" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading LMS private key:", err)
-				return
-			}
-
-			privKey, err := lms.LmsPrivateKeyFromBytes(sk)
-			if err != nil {
-				fmt.Println("Error parsing LMS private key:", err)
-				return
-			}
-
-			publicKey := privKey.Public()
-			pk := publicKey.ToBytes()
-
-			ca := NewCA(sk, pk, validity)
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			certificate, err := ca.IssueCertificate(subject, email, pk, sk, true, validity)
-			if err != nil {
-				fmt.Println("Error issuing LMS certificate:", err)
-				return
-			}
-
-			if err := SaveCertificateToPEM(certificate, *cert); err != nil {
-				fmt.Println("Error saving LMS certificate:", err)
-				return
-			}
-
-			fmt.Println("LMS certificate issued and saved successfully.")
-			os.Exit(0)
-		}
-
-		if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the LMS CRL: %v", err)
-			}
-			PrintCRLInfo(crl)
-			os.Exit(0)
-		}
-
-		if *pkey == "fingerprint" && *key != "" {
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error reading LMS key from PEM:", err)
-				os.Exit(1)
-			}
-			fingerprint := calculateFingerprint(keyBytes)
-			fmt.Printf("Fingerprint (LMS): %s\n", fingerprint)
-			os.Exit(0)
-		}
-
-		if *pkey == "randomart" && *key != "" {
-			pubFile, err := os.Open(*key)
-			if err != nil {
-				fmt.Println("Error opening LMS public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			fmt.Printf("LMS (Leighton–Micali Signature)\n")
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting LMS public key info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-			os.Exit(0)
-		}
-
-		if *pkey == "check" && *crl == "" {
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading LMS public key:", err)
-				return
-			}
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading the LMS certificate:", err)
-				return
-			}
-
-			err = VerifyCertificate(certificate, pk)
-			if err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(1)
-			} else {
-				fmt.Println("Verified: true")
-				os.Exit(0)
-			}
-		}
-
-		if *pkey == "text" && *cert != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				csr, err := ReadCSRFromPEM(*cert)
-				if err != nil {
-					fmt.Println("Error loading LMS certificate or CSR:", err)
-					return
-				}
-				PrintInfo(csr)
-			} else {
-				PrintInfo(certificate)
-			}
-			os.Exit(0)
-		}
-
-		if *pkey == "req" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading LMS private key:", err)
-				return
-			}
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			privKey, err := lms.LmsPrivateKeyFromBytes(sk)
-			if err != nil {
-				fmt.Println("Error parsing LMS private key:", err)
-				return
-			}
-
-			publicKey := privKey.Public()
-			pk := publicKey.ToBytes()
-
-			csr, err := CreateCSR(subject, email, pk, sk)
-			if err != nil {
-				log.Fatalf("Failed to create LMS CSR: %v", err)
-			}
-
-			if err := SaveCSRToPEM(csr, *cert); err != nil {
-				log.Fatalf("Failed to save LMS CSR: %v", err)
-			}
-
-			fmt.Println("LMS CSR created and saved to", *cert)
-			os.Exit(0)
-		}
-
-		if *pkey == "x509" {
-			caPrivateKey, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading LMS CA private key:", err)
-				return
-			}
-
-			caCert, err := ReadCertificateFromPEM(*root)
-			if err != nil {
-				log.Fatalf("Failed to read LMS CA certificate: %v", err)
-			}
-
-			csr, err := ReadCSRFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read LMS CSR: %v", err)
-			}
-
-			ca := &CA{
-				PrivateKey:  caPrivateKey,
-				Certificate: *caCert,
-			}
-
-			signedCert, err := SignCSR(csr, ca, caPrivateKey, validity)
-			if err != nil {
-				log.Fatalf("Failed to sign LMS CSR: %v", err)
-			}
-
-			var outputFilename string
-			if flag.Arg(0) == "" {
-				outputFilename = "stdout"
-			} else {
-				outputFilename = flag.Arg(0)
-			}
-
-			if err := SaveCertificateToPEM(signedCert, outputFilename); err != nil {
-				log.Fatalf("Failed to save LMS certificate: %v", err)
-			}
-
-			fmt.Fprintf(os.Stderr, "LMS certificate signed and saved to %s\n", outputFilename)
-			os.Exit(0)
-		}
-
-		if *pkey == "crl" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading LMS private key:", err)
-				return
-			}
-
-			privKey, err := lms.LmsPrivateKeyFromBytes(sk)
-			if err != nil {
-				fmt.Println("Error parsing LMS private key:", err)
-				return
-			}
-
-			publicKey := privKey.Public()
-			pk := publicKey.ToBytes()
-			cert, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read LMS CA certificate: %v", err)
-			}
-
-			ca := NewCA(sk, pk, validity)
-			crl, err := NewCRL(ca, *crl, validity)
-			if err != nil {
-				fmt.Println("Error generating LMS CRL:", err)
-				return
-			}
-
-			revokedSerials, err := readRevokedSerials(flag.Arg(0))
-			if err != nil {
-				fmt.Printf("Error reading revoked serials: %v\n", err)
-				return
-			}
-
-			for _, serial := range revokedSerials {
-				crl.RevokeCertificate(serial)
-			}
-
-			if err := crl.Sign(ca, cert); err != nil {
-				fmt.Printf("Error signing LMS CRL: %v\n", err)
-				return
-			}
-
-			var outputFile string
-			if len(flag.Args()) > 0 {
-				outputFile = flag.Arg(1)
-			}
-
-			if err := SaveCRLToPEM(crl, outputFile); err != nil {
-				fmt.Printf("Error saving LMS CRL: %v\n", err)
-				return
-			}
-
-			fmt.Println("LMS CRL generated and saved successfully.")
-			os.Exit(0)
-		}
-
-		if *pkey == "validate" {
-			certToValidate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Printf("Error reading LMS certificate: %v\n", err)
-				return
-			}
-
-			readCRL, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading LMS CRL: %v\n", err)
-				return
-			}
-
-			if readCRL.IsRevoked(certToValidate.SerialNumber) {
-				fmt.Println("The LMS certificate has been revoked")
-				os.Exit(1)
-			} else {
-				fmt.Println("The LMS certificate is not revoked")
-				os.Exit(0)
-			}
-		}
-
-		if *pkey == "check" && *crl != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading certificate:", err)
-				return
-			}
-
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				os.Exit(1)
-			}
-
-			if err := CheckCRL(crl, certificate.PublicKey); err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(3)
-			}
-
-			fmt.Println("Verified: true")
-			os.Exit(0)
-		}
-	}
-
-	if (strings.ToUpper(*alg) == "ELGAMALPHP" || strings.ToUpper(*alg) == "EGPHP") && (*pkey == "keygen" || *pkey == "setup" || *pkey == "wrapkey" || *pkey == "unwrapkey" || *pkey == "sign" || *pkey == "verify") {
-		if *pkey == "keygen" {
-			if *priv == "" || *pub == "" {
-				log.Fatal("You must specify -prv and -pub to save the keys")
-			}
-
-			prv, pubkey, err := elgamalphp.GenerateKeys()
-			if err != nil {
-				log.Fatalf("Error generating keys: %v", err)
-			}
-
-			privASN1 := PrivateKeyASN1{P: prv.P, G: prv.G, X: prv.X}
-			privDER, err := asn1.Marshal(privASN1)
-			if err != nil {
-				log.Fatalf("Error encoding private key: %v", err)
-			}
-			err = savePEM(*priv, "ELGAMAL PRIVATE KEY", privDER)
-			if err != nil {
-				log.Fatalf("Error saving private key: %v", err)
-			}
-
-			pubASN1 := PublicKeyASN1{P: pubkey.P, G: pubkey.G, Y: pubkey.Y}
-			pubDER, err := asn1.Marshal(pubASN1)
-			if err != nil {
-				log.Fatalf("Error encoding public key: %v", err)
-			}
-			err = savePEM(*pub, "ELGAMAL PUBLIC KEY", pubDER)
-			if err != nil {
-				log.Fatalf("Error saving public key: %v", err)
-			}
-
-			privPath, err := filepath.Abs(*priv)
-			if err != nil {
-				fmt.Println("Error getting absolute path for private key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Private Key saved to: %s\n", privPath)
-
-			pubPath, err := filepath.Abs(*pub)
-			if err != nil {
-				fmt.Println("Error getting absolute path for public key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Public Key saved to: %s\n", pubPath)
-
-			fingerprint := calculateFingerprint(pubkey.Y.Bytes())
-			fmt.Println("Fingerprint=", fingerprint)
-
-			primeBitLength := pubkey.P.BitLen()
-			fmt.Fprintf(os.Stderr, "ElGamal (%d-bits)\n", primeBitLength)
-
-			file, err := os.Open(*pub)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			info, err := file.Stat()
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			buf := make([]byte, info.Size())
-			file.Read(buf)
-			randomArt := randomart.FromString(string(buf))
-			fmt.Println(randomArt)
-			return
-		}
-
-		if *key == "" {
-			log.Fatal("You must specify a key file with -key")
-		}
-
-		stdinBytes, err := io.ReadAll(inputfile)
-		if err != nil {
-			log.Fatalf("Error reading stdin: %v", err)
-		}
-
-		switch {
-		case *pkey == "unwrapkey":
-			privDER, err := readPEM(*key)
-			if err != nil {
-				log.Fatalf("Error reading private key: %v", err)
-			}
-			var privASN1 PrivateKeyASN1
-			_, err = asn1.Unmarshal(privDER, &privASN1)
-			if err != nil {
-				log.Fatalf("Error decoding private key: %v", err)
-			}
-			priv := &elgamalphp.PrivateKey{P: privASN1.P, G: privASN1.G, X: privASN1.X}
-
-			hexStr := strings.ReplaceAll(strings.TrimSpace(string(stdinBytes)), "\n", "")
-			encData, err := hex.DecodeString(hexStr)
-			if err != nil {
-				log.Fatalf("Error decoding signature: %v", err)
-			}
-
-			var cipher CiphertextPHP
-			_, err = asn1.Unmarshal(encData, &cipher)
-			if err != nil {
-				log.Fatalf("Error decoding ciphertext: %v", err)
-			}
-
-			msg, err := elgamalphp.Decrypt(priv, cipher.C1, cipher.C2)
-			if err != nil {
-				log.Fatalf("Error decrypting: %v", err)
-			}
-			os.Stdout.Write(msg)
-
-		case *pkey == "sign":
-			privDER, err := readPEM(*key)
-			if err != nil {
-				log.Fatalf("Error reading private key: %v", err)
-			}
-			var privASN1 PrivateKeyASN1
-			_, err = asn1.Unmarshal(privDER, &privASN1)
-			if err != nil {
-				log.Fatalf("Error decoding private key: %v", err)
-			}
-			priv := &elgamalphp.PrivateKey{P: privASN1.P, G: privASN1.G, X: privASN1.X}
-
-			hash := hashMessage(stdinBytes)
-			r, s, err := elgamalphp.Sign(priv, hash)
-			if err != nil {
-				log.Fatalf("Error signing: %v", err)
-			}
-
-			signature := Signature{R: r, S: s}
-			sigDER, err := asn1.Marshal(signature)
-			if err != nil {
-				log.Fatalf("Error encoding signature: %v", err)
-			}
-			fmt.Println(hex.EncodeToString(sigDER))
-
-		case *pkey == "verify":
-			pubDER, err := readPEM(*key)
-			if err != nil {
-				log.Fatalf("Error reading public key: %v", err)
-			}
-			var pubASN1 PublicKeyASN1
-			_, err = asn1.Unmarshal(pubDER, &pubASN1)
-			if err != nil {
-				log.Fatalf("Error decoding public key: %v", err)
-			}
-			pub := &elgamalphp.PublicKey{P: pubASN1.P, G: pubASN1.G, Y: pubASN1.Y}
-
-			signData, err := hex.DecodeString(*sig)
-			if err != nil {
-				log.Fatalf("Error decoding signature: %v", err)
-			}
-
-			var signature Signature
-			_, err = asn1.Unmarshal(signData, &signature)
-			if err != nil {
-				log.Fatalf("Error decoding signature: %v", err)
-			}
-
-			hash := hashMessage(stdinBytes)
-			valid, err := elgamalphp.Verify(pub, hash, signature.R, signature.S)
-			if err != nil {
-				log.Fatalf("Verification error: %v", err)
-			}
-
-			if valid {
-				fmt.Println("Verified: true")
-			} else {
-				fmt.Println("Verified: false")
-				os.Exit(1)
-			}
-
-		default:
-			pubDER, err := readPEM(*key)
-			if err != nil {
-				log.Fatalf("Error reading public key: %v", err)
-			}
-			var pubASN1 PublicKeyASN1
-			_, err = asn1.Unmarshal(pubDER, &pubASN1)
-			if err != nil {
-				log.Fatalf("Error decoding public key: %v", err)
-			}
-			pub := &elgamalphp.PublicKey{P: pubASN1.P, G: pubASN1.G, Y: pubASN1.Y}
-
-			c1, c2, err := elgamalphp.Encrypt(pub, stdinBytes)
-			if err != nil {
-				log.Fatalf("Error encrypting: %v", err)
-			}
-
-			cipher := CiphertextPHP{C1: c1, C2: c2}
-			cipherDER, err := asn1.Marshal(cipher)
-			if err != nil {
-				log.Fatalf("Error encoding ciphertext: %v", err)
-			}
-			fmt.Println(hex.EncodeToString(cipherDER))
 		}
 	}
 
@@ -12925,397 +12064,6 @@ Subcommands:
 		}
 	}
 
-	if (strings.ToUpper(*alg) == "MATRIX") && (*pkey == "keygen" || *pkey == "wrapkey" || *pkey == "unwrapkey" || *pkey == "sign" || *pkey == "verify" || *pkey == "proof" || *pkey == "verify-proof" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart") {
-		var blockType string
-		if *key != "" {
-			pemData, err := ioutil.ReadFile(*key)
-			if err != nil {
-				fmt.Println("Error reading PEM file:", err)
-				os.Exit(1)
-			}
-			block, _ := pem.Decode(pemData)
-			if block == nil {
-				fmt.Println("Error decoding PEM block")
-				os.Exit(1)
-			}
-			blockType = block.Type
-		}
-		if *pkey == "keygen" {
-			mc := matrixcrypto.New()
-			var keyPair *matrixcrypto.KeyPair
-			var err error
-
-			if *seedStr != "" {
-				seedBytes := []byte(*seedStr)
-				keyPair, err = mc.GenerateDeterministicKeyPair(seedBytes)
-				if err != nil {
-					log.Fatalf("Failed to generate deterministic key pair: %v", err)
-				}
-			} else {
-				keyPair, err = mc.GenerateKeyPair()
-				if err != nil {
-					log.Fatalf("Failed to generate key pair: %v", err)
-				}
-			}
-
-			privPEM, err := mc.PrivateKeyToPEM(keyPair.PrivateKey)
-			if err != nil {
-				log.Fatalf("Failed to serialize private key: %v", err)
-			}
-
-			pubPEM, err := mc.PublicKeyToPEM(keyPair.PublicKey)
-			if err != nil {
-				log.Fatalf("Failed to serialize public key: %v", err)
-			}
-
-			privBlock, _ := pem.Decode(privPEM)
-			if err := savePEMToFile(*priv, privBlock, true); err != nil {
-				fmt.Println("Failed to save private key:", err)
-				return
-			}
-
-			pubBlock, _ := pem.Decode(pubPEM)
-			if err := savePEMToFile(*pub, pubBlock, false); err != nil {
-				fmt.Println("Failed to save public key:", err)
-				return
-			}
-
-			privPath, err := filepath.Abs(*priv)
-			if err != nil {
-				fmt.Println("Error getting absolute path for private key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Private Key saved to: %s\n", privPath)
-
-			pubPath, err := filepath.Abs(*pub)
-			if err != nil {
-				fmt.Println("Error getting absolute path for public key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Public Key saved to: %s\n", pubPath)
-
-			fingerprint := calculateFingerprint(pubBlock.Bytes)
-			fmt.Printf("Fingerprint: %s\n", fingerprint)
-
-			fmt.Println("Matrix GL(16, F251)")
-
-			pubFile, err := os.Open(*pub)
-			if err != nil {
-				fmt.Println("Error opening public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting public key file info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-
-			return
-		}
-		if *pkey == "text" && *key != "" && blockType == "MATRIX PUBLIC KEY" {
-			mc := matrixcrypto.New()
-			pemData, err := os.ReadFile(*key)
-			if err != nil {
-				fmt.Println("Error reading public key file:", err)
-				os.Exit(1)
-			}
-
-			block, _ := pem.Decode(pemData)
-			if block == nil || block.Type != "MATRIX PUBLIC KEY" {
-				fmt.Println("Failed to decode PEM block or wrong PEM type")
-				os.Exit(1)
-			}
-			keyPEMText := string(pem.EncodeToMemory(block))
-			fmt.Print(keyPEMText)
-
-			pubASN1, err := mc.DeserializePublicKey(block.Bytes)
-			if err != nil {
-				fmt.Println("Error decoding public key ASN.1:", err)
-				os.Exit(1)
-			}
-
-			fmt.Println("PublicKey:")
-			fmt.Println("Matrix G (Generator):")
-			p := fmt.Sprintf("%x", pubASN1.G)
-			splitz := SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-			fmt.Println("Matrix Y (Public Key):")
-			p = fmt.Sprintf("%x", pubASN1.Y)
-			splitz = SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-			fmt.Println("OID: Matrix GL(16, F251)")
-
-			return
-		} else if *pkey == "text" && *key != "" && blockType == "MATRIX SECRET KEY" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatalf("Failed to read private key PEM: %v", err)
-			}
-			pubKeyPEM := pem.Block{Type: "MATRIX SECRET KEY", Bytes: keyBytes}
-			keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
-			fmt.Print(keyPEMText)
-
-			privASN1, err := mc.DeserializePrivateKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to parse MATRIX private key: %v", err)
-			}
-
-			fmt.Println("Private Key (x):")
-			p := fmt.Sprintf("%x", privASN1.X)
-			splitz := SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-			fmt.Println("Matrix G (Generator):")
-			p = fmt.Sprintf("%x", privASN1.G)
-			splitz = SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-			fmt.Println("OID: Matrix GL(16, F251)")
-			return
-		}
-		if *pkey == "fingerprint" && *key != "" {
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-			fingerprint := calculateFingerprint(keyBytes)
-			fmt.Printf("Fingerprint: %s\n", fingerprint)
-			os.Exit(0)
-		}
-		if *pkey == "randomart" && *key != "" {
-			pubFile, err := os.Open(*key)
-			if err != nil {
-				fmt.Println("Error opening public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting public key file info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-
-			fmt.Println("Matrix GL(16, F251)")
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-			os.Exit(0)
-		}
-		if *pkey == "unwrapkey" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatalf("Failed to read private key PEM: %v", err)
-			}
-
-			privASN1, err := mc.DeserializePrivateKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to parse MATRIX private key: %v", err)
-			}
-
-			ctBytes, err := hex.DecodeString(*cph)
-			if err != nil {
-				log.Fatalf("Failed to decode ciphertext hex: %v", err)
-			}
-
-			ciphertext, err := mc.DeserializeCiphertext(ctBytes)
-			if err != nil {
-				log.Fatalf("Failed to deserialize ciphertext: %v", err)
-			}
-
-			M, err := mc.Decrypt(privASN1, ciphertext)
-			if err != nil {
-				log.Fatalf("Failed to decrypt MATRIX: %v", err)
-			}
-
-			result, _ := lyra2re2.Sum(mc.MatrixToBytes(M))
-			fmt.Printf("Shared= %x\n", result)
-
-		} else if *pkey == "wrapkey" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				log.Fatalf("Failed to read public key PEM: %v", err)
-			}
-
-			pubASN1, err := mc.DeserializePublicKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to parse MATRIX public key: %v", err)
-			}
-
-			M := mc.GenerateRandomMessage()
-
-			ciphertext, err := mc.Encrypt(pubASN1, M)
-			if err != nil {
-				log.Fatalf("Failed to encrypt MATRIX: %v", err)
-			}
-
-			serialized, err := mc.SerializeCiphertext(ciphertext)
-			if err != nil {
-				panic(err)
-			}
-
-			result, _ := lyra2re2.Sum(mc.MatrixToBytes(M))
-			fmt.Printf("Cipher= %s\n", hex.EncodeToString(serialized))
-			fmt.Printf("Shared= %x\n", result)
-		}
-		if *pkey == "sign" && *key != "" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatalf("Failed to read private key PEM: %v", err)
-			}
-
-			privASN1, err := mc.DeserializePrivateKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to decode private key ASN.1: %v", err)
-			}
-
-			msgBytes, err := io.ReadAll(inputfile)
-			if err != nil {
-				log.Fatalf("Failed to read message from inputfile: %v", err)
-			}
-
-			sigBytes, err := mc.Sign(privASN1, msgBytes)
-			if err != nil {
-				log.Fatalf("Failed to sign message: %v", err)
-			}
-
-			fmt.Printf("GL(%s)= %x\n", inputdesc, sigBytes)
-			return
-		} else if *pkey == "verify" && *key != "" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				log.Fatalf("Failed to read public key PEM: %v", err)
-			}
-
-			pubASN1, err := mc.DeserializePublicKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to decode public key ASN.1: %v", err)
-			}
-
-			msgBytes, err := io.ReadAll(inputfile)
-			if err != nil {
-				log.Fatalf("Failed to read message from inputfile: %v", err)
-			}
-
-			sigBytes, err := hex.DecodeString(*sig)
-			if err != nil {
-				log.Fatalf("Failed to decode signature hex: %v", err)
-			}
-
-			valid, err := mc.Verify(pubASN1, msgBytes, sigBytes)
-			if err != nil {
-				log.Fatalf("Failed to verify signature: %v", err)
-			}
-
-			if valid {
-				fmt.Println("Verified: true")
-			} else {
-				fmt.Println("Verified: false")
-			}
-			return
-		}
-		if *pkey == "proof" && *key != "" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatalf("Failed to read private key PEM: %v", err)
-			}
-
-			privASN1, err := mc.DeserializePrivateKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to decode private key ASN.1: %v", err)
-			}
-
-			msgBytes, err := io.ReadAll(inputfile)
-			if err != nil {
-				log.Fatalf("Failed to read message from inputfile: %v", err)
-			}
-
-			commitment, challenge, response, err := mc.GenerateProof(privASN1, msgBytes)
-			if err != nil {
-				log.Fatalf("Failed to generate ZK proof: %v", err)
-			}
-
-			fmt.Printf("Commitment= %x\n", commitment)
-			fmt.Printf("Challenge= %x\n", challenge)
-			fmt.Printf("Response= %x\n", response)
-			return
-
-		} else if *pkey == "verify-proof" && *key != "" {
-			mc := matrixcrypto.New()
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				log.Fatalf("Failed to read public key PEM: %v", err)
-			}
-
-			pubASN1, err := mc.DeserializePublicKey(keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to decode public key ASN.1: %v", err)
-			}
-
-			msgBytes, err := io.ReadAll(inputfile)
-			if err != nil {
-				log.Fatalf("Failed to read message from inputfile: %v", err)
-			}
-
-			commitmentHex := *commitmentFlag
-			challengeHex := *challengeFlag
-			responseHex := *responseFlag
-
-			if commitmentHex == "" || challengeHex == "" || responseHex == "" {
-				log.Fatalf("Missing required flags: --commitment, --challenge, or --response")
-			}
-
-			commitmentBytes, err := hex.DecodeString(commitmentHex)
-			if err != nil {
-				log.Fatalf("Failed to decode commitment hex: %v", err)
-			}
-
-			challengeBytes, err := hex.DecodeString(challengeHex)
-			if err != nil {
-				log.Fatalf("Failed to decode challenge hex: %v", err)
-			}
-
-			responseBytes, err := hex.DecodeString(responseHex)
-			if err != nil {
-				log.Fatalf("Failed to decode response hex: %v", err)
-			}
-
-			valid, err := mc.VerifyProof(pubASN1, msgBytes, commitmentBytes, challengeBytes, responseBytes)
-			if err != nil {
-				log.Fatalf("Failed to verify ZK proof: %v", err)
-			}
-
-			if valid {
-				fmt.Println("Verified: true")
-			} else {
-				fmt.Println("Verified: false")
-			}
-			return
-		}
-	}
-
 	if (strings.ToUpper(*alg) == "ML-KEM") && (*pkey == "keygen" || *pkey == "wrapkey" || *pkey == "unwrapkey" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart") {
 		var blockType string
 		if *key != "" {
@@ -13446,7 +12194,7 @@ Subcommands:
 			os.Exit(0)
 		}
 		if *pkey == "keygen" {
-			pk, sk, err := GenerateKyber(*length)
+			pk, sk, err := GenerateMLKEM(*length)
 			if err != nil {
 				fmt.Println("Error:", err)
 				return
@@ -13567,16 +12315,11 @@ Subcommands:
 				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
 			}
 
-			var oid string
-			switch len(keyBytes) {
-			case 2528:
-				oid = "ML-DSA-44"
-			case 4000:
-				oid = "ML-DSA-65"
-			case 4864:
-				oid = "ML-DSA-87"
-			default:
-				fmt.Errorf("invalid public key size: %d", len(keyBytes))
+			oid := "unknown"
+			if parsed, err := x509.ParsePKCS8PrivateKey(keyBytes); err == nil {
+				if mldsaKey, ok := parsed.(*mldsa.PrivateKey); ok {
+					oid = mldsaKey.PublicKey().Parameters().String()
+				}
 			}
 			fmt.Printf("ASN.1 OID: %s\n", oid)
 
@@ -13597,29 +12340,16 @@ Subcommands:
 				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
 			}
 
-			var oid string
-			switch len(keyBytes) {
-			case 1312:
-				oid = "ML-DSA-44"
-			case 1952:
-				oid = "ML-DSA-65"
-			case 2592:
-				oid = "ML-DSA-87"
-			default:
-				fmt.Errorf("invalid public key size: %d", len(keyBytes))
+			oid := "unknown"
+			if parsed, err := x509.ParsePKIXPublicKey(keyBytes); err == nil {
+				if mldsaKey, ok := parsed.(*mldsa.PublicKey); ok {
+					oid = mldsaKey.Parameters().String()
+				}
 			}
 			fmt.Printf("ASN.1 OID: %s\n", oid)
 
 			skid := sha3.Sum256(keyBytes)
 			fmt.Printf("\nKeyID: %x \n", skid[:20])
-			os.Exit(0)
-		} else if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the CRL: %v", err)
-			}
-
-			PrintCRLInfo(crl)
 			os.Exit(0)
 		}
 		if *pkey == "fingerprint" && *key != "" {
@@ -13646,16 +12376,11 @@ Subcommands:
 				return
 			}
 
-			var keySize string
-			switch len(pk) {
-			case 1312:
-				keySize = "2048-bit"
-			case 1952:
-				keySize = "3072-bit"
-			case 2592:
-				keySize = "4096-bit"
-			default:
-				keySize = "unknown size"
+			keySize := "unknown size"
+			if parsed, err := x509.ParsePKIXPublicKey(pk); err == nil {
+				if mldsaKey, ok := parsed.(*mldsa.PublicKey); ok {
+					keySize = mldsaKey.Parameters().String()
+				}
 			}
 
 			fmt.Printf("ML-DSA (%s)\n", keySize)
@@ -13673,7 +12398,7 @@ Subcommands:
 			os.Exit(0)
 		}
 		if *pkey == "keygen" {
-			pk, sk, err := GenerateDilithium(*length)
+			pk, sk, err := GenerateMLDSA(*length)
 			if err != nil {
 				fmt.Println("Error:", err)
 				return
@@ -13715,16 +12440,11 @@ Subcommands:
 			fingerprint := calculateFingerprint(pk)
 			fmt.Printf("Fingerprint: %s\n", fingerprint)
 
-			var keySize string
-			switch len(pk) {
-			case 1312:
-				keySize = "2048-bit"
-			case 1952:
-				keySize = "3072-bit"
-			case 2592:
-				keySize = "4096-bit"
-			default:
-				keySize = "unknown size"
+			keySize := "unknown size"
+			if parsed, err := x509.ParsePKIXPublicKey(pk); err == nil {
+				if mldsaKey, ok := parsed.(*mldsa.PublicKey); ok {
+					keySize = mldsaKey.Parameters().String()
+				}
 			}
 
 			fmt.Printf("ML-DSA (%s)\n", keySize)
@@ -13753,7 +12473,13 @@ Subcommands:
 				os.Exit(1)
 			}
 
-			signature, err := Sign(sk, inputfile)
+			msg, err := ioutil.ReadAll(inputfile)
+			if err != nil {
+				fmt.Println("Error reading message:", err)
+				os.Exit(1)
+			}
+
+			signature, err := SignMLDSA(sk, msg)
 			if err != nil {
 				fmt.Println("Error signing message:", err)
 				os.Exit(1)
@@ -13776,26 +12502,52 @@ Subcommands:
 				os.Exit(1)
 			}
 
-			err = Verify(pk, *sig, msg)
+			sigBytes, err := ioutil.ReadFile(*sig)
+			if err != nil {
+				fmt.Println("Error reading signature file:", err)
+				os.Exit(1)
+			}
+
+			block, _ := pem.Decode(sigBytes)
+			if block == nil {
+				fmt.Println("Error decoding signature PEM")
+				os.Exit(1)
+			}
+
+			err = VerifyMLDSA(pk, block.Bytes, msg)
 			if err != nil {
 				fmt.Println("Error verifying signature:", err)
 				os.Exit(1)
 			}
 			fmt.Println("Verified: true")
 		} else if *pkey == "certgen" {
-			pk, err := readKeyFromPEM(*pub, false)
+			skBytes, err := readKeyFromPEM(*key, true)
 			if err != nil {
-				fmt.Println("Error loading key:", err)
+				fmt.Println("Error loading private key:", err)
+				return
+			}
+			parsedSK, err := x509.ParsePKCS8PrivateKey(skBytes)
+			if err != nil {
+				fmt.Println("Error parsing private key:", err)
+				return
+			}
+			sk, ok := parsedSK.(*mldsa.PrivateKey)
+			if !ok {
+				fmt.Println("Key is not an ML-DSA private key")
 				return
 			}
 
-			sk, err := readKeyFromPEM(*key, true)
+			validityInt, err := strconv.Atoi(validity)
 			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
+				log.Fatalf("Invalid validity: %v", err)
 			}
+			notAfter := time.Now().Add(time.Duration(validityInt) * 24 * time.Hour)
 
-			ca := NewCA(sk, pk, validity)
+			serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 160)
+			serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
+			if err != nil {
+				log.Fatalf("Failed to generate serial number: %v", err)
+			}
 
 			subject := pkix.Name{
 				CommonName:         name,
@@ -13809,14 +12561,24 @@ Subcommands:
 				PostalCode:         []string{postalcode},
 			}
 
-			certificate, err := ca.IssueCertificate(subject, email, pk, sk, true, validity)
+			template := &x509.Certificate{
+				SerialNumber:          serialNumber,
+				Subject:               subject,
+				NotBefore:             time.Now(),
+				NotAfter:              notAfter,
+				KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+				BasicConstraintsValid: true,
+				IsCA:                  true,
+			}
+
+			derBytes, err := x509.CreateCertificate(rand.Reader, template, template, sk.PublicKey(), sk)
 			if err != nil {
-				fmt.Println("Error issuing certificate:", err)
+				fmt.Println("Error creating certificate:", err)
 				return
 			}
 
-			err = SaveCertificateToPEM(certificate, *cert)
-			if err != nil {
+			certBlock := &pem.Block{Type: "CERTIFICATE", Bytes: derBytes}
+			if err := savePEMToFile(*cert, certBlock, false); err != nil {
 				fmt.Println("Error saving certificate:", err)
 				return
 			}
@@ -13824,42 +12586,98 @@ Subcommands:
 			fmt.Println("Certificate issued and saved successfully.")
 			os.Exit(0)
 		} else if *pkey == "check" && *crl == "" {
-			pk, err := readKeyFromPEM(*key, false)
+			pkBytes, err := readKeyFromPEM(*key, false)
 			if err != nil {
 				fmt.Println("Error loading key:", err)
 				return
 			}
-			certificate, err := ReadCertificateFromPEM(*cert)
+			parsedPK, err := x509.ParsePKIXPublicKey(pkBytes)
 			if err != nil {
-				fmt.Println("Error reading the certificate:", err)
+				fmt.Println("Error parsing public key:", err)
+				return
+			}
+			pk, ok := parsedPK.(*mldsa.PublicKey)
+			if !ok {
+				fmt.Println("Key is not an ML-DSA public key")
 				return
 			}
 
-			err = VerifyCertificate(certificate, pk)
+			certBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
+				fmt.Println("Error reading certificate:", err)
+				return
+			}
+			certBlock, _ := pem.Decode(certBytes)
+			if certBlock == nil {
+				fmt.Println("Error decoding certificate PEM")
+				return
+			}
+			cert, err := x509.ParseCertificate(certBlock.Bytes)
+			if err != nil {
+				fmt.Println("Error parsing certificate:", err)
+				return
+			}
+
+			if err := mldsa.Verify(pk, cert.RawTBSCertificate, cert.Signature, nil); err != nil {
 				fmt.Println("Verified: false", err)
 				os.Exit(1)
-			} else {
-				fmt.Println("Verified: true")
-				os.Exit(0)
 			}
+			fmt.Println("Verified: true")
+			os.Exit(0)
 		} else if *pkey == "text" && *cert != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
+			certBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
-				csr, err := ReadCSRFromPEM(*cert)
+				fmt.Println("Error reading certificate:", err)
+				return
+			}
+			block, _ := pem.Decode(certBytes)
+			if block == nil {
+				fmt.Println("Error decoding PEM block")
+				return
+			}
+
+			if block.Type == "CERTIFICATE" {
+				cert, err := x509.ParseCertificate(block.Bytes)
 				if err != nil {
-					fmt.Println("Error loading certificate or CSR:", err)
+					fmt.Println("Error parsing certificate:", err)
 					return
 				}
-				PrintInfo(csr)
-			} else {
-				PrintInfo(certificate)
+				fmt.Printf("Certificate:\n")
+				fmt.Printf("    Subject: %s\n", cert.Subject)
+				fmt.Printf("    Issuer: %s\n", cert.Issuer)
+				fmt.Printf("    Serial Number: %s\n", cert.SerialNumber)
+				fmt.Printf("    Not Before: %s\n", cert.NotBefore.Format(time.RFC3339))
+				fmt.Printf("    Not After : %s\n", cert.NotAfter.Format(time.RFC3339))
+				fmt.Printf("    IsCA: %v\n", cert.IsCA)
+				fmt.Printf("    Signature Algorithm: %s\n", cert.SignatureAlgorithm)
+				os.Exit(0)
+			} else if block.Type == "CERTIFICATE REQUEST" {
+				csr, err := x509.ParseCertificateRequest(block.Bytes)
+				if err != nil {
+					fmt.Println("Error parsing CSR:", err)
+					return
+				}
+				fmt.Printf("CSR:\n")
+				fmt.Printf("    Subject: %s\n", csr.Subject)
+				fmt.Printf("    Signature Algorithm: %s\n", csr.SignatureAlgorithm)
+				os.Exit(0)
 			}
-			os.Exit(0)
+			fmt.Println("Unknown PEM block type:", block.Type)
+			os.Exit(1)
 		} else if *pkey == "req" {
-			caPrivateKey, err := readKeyFromPEM(*key, true)
+			skBytes, err := readKeyFromPEM(*key, true)
 			if err != nil {
-				fmt.Println("Error loading key:", err)
+				fmt.Println("Error loading private key:", err)
+				return
+			}
+			parsedSK, err := x509.ParsePKCS8PrivateKey(skBytes)
+			if err != nil {
+				fmt.Println("Error parsing private key:", err)
+				return
+			}
+			sk, ok := parsedSK.(*mldsa.PrivateKey)
+			if !ok {
+				fmt.Println("Key is not an ML-DSA private key")
 				return
 			}
 
@@ -13875,49 +12693,104 @@ Subcommands:
 				PostalCode:         []string{postalcode},
 			}
 
-			publicKey, err := readKeyFromPEM(*pub, false)
+			template := &x509.CertificateRequest{
+				Subject: subject,
+			}
+
+			csrBytes, err := x509.CreateCertificateRequest(rand.Reader, template, sk)
 			if err != nil {
-				fmt.Println("Error loading key:", err)
+				fmt.Println("Error creating CSR:", err)
 				return
 			}
 
-			csr, err := CreateCSR(subject, email, publicKey, caPrivateKey)
-			if err != nil {
-				log.Fatalf("Failed to create CSR: %v", err)
-			}
-
-			err = SaveCSRToPEM(csr, *cert)
-			if err != nil {
-				log.Fatalf("Failed to save CSR: %v", err)
+			csrBlock := &pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrBytes}
+			if err := savePEMToFile(*cert, csrBlock, false); err != nil {
+				fmt.Println("Error saving CSR:", err)
+				return
 			}
 
 			fmt.Println("CSR created and saved to", *cert)
 			os.Exit(0)
 		} else if *pkey == "x509" {
-			caPrivateKey, err := readKeyFromPEM(*key, true)
+			caSKBytes, err := readKeyFromPEM(*key, true)
 			if err != nil {
-				fmt.Println("Error loading key:", err)
+				fmt.Println("Error loading CA private key:", err)
+				return
+			}
+			parsedCASK, err := x509.ParsePKCS8PrivateKey(caSKBytes)
+			if err != nil {
+				fmt.Println("Error parsing CA private key:", err)
+				return
+			}
+			caSK, ok := parsedCASK.(*mldsa.PrivateKey)
+			if !ok {
+				fmt.Println("CA key is not an ML-DSA private key")
 				return
 			}
 
-			caCert, err := ReadCertificateFromPEM(*root)
+			caCertBytes, err := ioutil.ReadFile(*root)
 			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
+				fmt.Println("Error reading CA certificate:", err)
+				return
+			}
+			caCertBlock, _ := pem.Decode(caCertBytes)
+			if caCertBlock == nil {
+				fmt.Println("Error decoding CA certificate PEM")
+				return
+			}
+			caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
+			if err != nil {
+				fmt.Println("Error parsing CA certificate:", err)
+				return
 			}
 
-			csr, err := ReadCSRFromPEM(*cert)
+			csrBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
-				log.Fatalf("Failed to read CSR: %v", err)
+				fmt.Println("Error reading CSR:", err)
+				return
+			}
+			csrBlock, _ := pem.Decode(csrBytes)
+			if csrBlock == nil {
+				fmt.Println("Error decoding CSR PEM")
+				return
+			}
+			csr, err := x509.ParseCertificateRequest(csrBlock.Bytes)
+			if err != nil {
+				fmt.Println("Error parsing CSR:", err)
+				return
 			}
 
-			ca := &CA{
-				PrivateKey:  caPrivateKey,
-				Certificate: *caCert,
+			if err := csr.CheckSignature(); err != nil {
+				fmt.Println("CSR signature verification failed:", err)
+				return
 			}
 
-			signedCert, err := SignCSR(csr, ca, caPrivateKey, validity)
+			validityInt, err := strconv.Atoi(validity)
 			if err != nil {
-				log.Fatalf("Failed to sign CSR: %v", err)
+				log.Fatalf("Invalid validity: %v", err)
+			}
+			notAfter := time.Now().Add(time.Duration(validityInt) * 24 * time.Hour)
+
+			serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 160)
+			serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
+			if err != nil {
+				log.Fatalf("Failed to generate serial number: %v", err)
+			}
+
+			template := &x509.Certificate{
+				SerialNumber:          serialNumber,
+				Subject:               csr.Subject,
+				NotBefore:             time.Now(),
+				NotAfter:              notAfter,
+				KeyUsage:              x509.KeyUsageDigitalSignature,
+				BasicConstraintsValid: true,
+				IsCA:                  *isca,
+			}
+
+			derBytes, err := x509.CreateCertificate(rand.Reader, template, caCert, csr.PublicKey, caSK)
+			if err != nil {
+				fmt.Println("Error signing certificate:", err)
+				return
 			}
 
 			var outputFilename string
@@ -13927,37 +12800,65 @@ Subcommands:
 				outputFilename = flag.Arg(0)
 			}
 
-			err = SaveCertificateToPEM(signedCert, flag.Arg(0))
-			if err != nil {
-				log.Fatalf("Failed to save certificate: %v", err)
+			certBlock := &pem.Block{Type: "CERTIFICATE", Bytes: derBytes}
+			if outputFilename == "stdout" {
+				pem.Encode(os.Stdout, certBlock)
+			} else {
+				if err := savePEMToFile(outputFilename, certBlock, false); err != nil {
+					fmt.Println("Error saving certificate:", err)
+					return
+				}
 			}
 
 			fmt.Fprintf(os.Stderr, "Certificate signed and saved to %s\n", outputFilename)
 			os.Exit(0)
 		} else if *pkey == "crl" {
-			pk, err := readKeyFromPEM(*pub, false)
+			caSKBytes, err := readKeyFromPEM(*key, true)
 			if err != nil {
-				fmt.Println("Error loading public key:", err)
+				fmt.Println("Error loading CA private key:", err)
+				return
+			}
+			parsedCASK, err := x509.ParsePKCS8PrivateKey(caSKBytes)
+			if err != nil {
+				fmt.Println("Error parsing CA private key:", err)
+				return
+			}
+			caSK, ok := parsedCASK.(*mldsa.PrivateKey)
+			if !ok {
+				fmt.Println("CA key is not an ML-DSA private key")
 				return
 			}
 
-			sk, err := readKeyFromPEM(*key, true)
+			caCertBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
-				fmt.Println("Error loading private key:", err)
+				fmt.Println("Error reading CA certificate:", err)
+				return
+			}
+			caCertBlock, _ := pem.Decode(caCertBytes)
+			if caCertBlock == nil {
+				fmt.Println("Error decoding CA certificate PEM")
+				return
+			}
+			caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
+			if err != nil {
+				fmt.Println("Error parsing CA certificate:", err)
 				return
 			}
 
-			cert, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			ca := NewCA(sk, pk, validity)
-
-			crl, err := NewCRL(ca, *crl, validity)
-			if err != nil {
-				fmt.Println("Error generating CRL:", err)
-				return
+			var revokedEntries []x509.RevocationListEntry
+			if *crl != "" {
+				oldCRLBytes, err := ioutil.ReadFile(*crl)
+				if err != nil {
+					fmt.Println("Error reading old CRL:", err)
+					return
+				}
+				oldCRLBlock, _ := pem.Decode(oldCRLBytes)
+				if oldCRLBlock != nil {
+					oldCRL, err := x509.ParseRevocationList(oldCRLBlock.Bytes)
+					if err == nil {
+						revokedEntries = oldCRL.RevokedCertificateEntries
+					}
+				}
 			}
 
 			revokedSerials, err := readRevokedSerials(flag.Arg(0))
@@ -13965,42 +12866,87 @@ Subcommands:
 				fmt.Printf("Error reading revoked serial numbers: %v\n", err)
 				return
 			}
-
 			for _, serial := range revokedSerials {
-				crl.RevokeCertificate(serial)
+				revokedEntries = append(revokedEntries, x509.RevocationListEntry{
+					SerialNumber:   serial,
+					RevocationTime: time.Now(),
+				})
 			}
 
-			if err := crl.Sign(ca, cert); err != nil {
-				fmt.Printf("Error signing CRL: %v\n", err)
+			validityInt, err := strconv.Atoi(validity)
+			if err != nil {
+				log.Fatalf("Invalid validity: %v", err)
+			}
+			notAfter := time.Now().Add(time.Duration(validityInt) * 24 * time.Hour)
+
+			serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 159)
+			crlSerial, err := rand.Int(rand.Reader, serialNumberLimit)
+			if err != nil {
+				log.Fatalf("Failed to generate CRL serial number: %v", err)
+			}
+
+			template := &x509.RevocationList{
+				Number:                    crlSerial,
+				ThisUpdate:                time.Now(),
+				NextUpdate:                notAfter,
+				RevokedCertificateEntries: revokedEntries,
+			}
+
+			derBytes, err := x509.CreateRevocationList(rand.Reader, template, caCert, caSK)
+			if err != nil {
+				fmt.Println("Error creating CRL:", err)
 				return
 			}
 
 			var outputFile string
-			if len(flag.Args()) > 0 {
+			if len(flag.Args()) > 1 {
 				outputFile = flag.Arg(1)
+			} else {
+				outputFile = "NewCRL.pem"
 			}
 
-			if err := SaveCRLToPEM(crl, outputFile); err != nil {
-				fmt.Printf("Error saving CRL: %v\n", err)
+			crlBlock := &pem.Block{Type: "X509 CRL", Bytes: derBytes}
+			if err := savePEMToFile(outputFile, crlBlock, false); err != nil {
+				fmt.Println("Error saving CRL:", err)
 				return
 			}
 
 			fmt.Println("CRL generated and saved successfully.")
 			os.Exit(0)
 		} else if *pkey == "validate" {
-			certToValidate, err := ReadCertificateFromPEM(*cert)
+			certBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
 				fmt.Printf("Error reading certificate: %v\n", err)
 				return
 			}
+			certBlock, _ := pem.Decode(certBytes)
+			certToValidate, err := x509.ParseCertificate(certBlock.Bytes)
+			if err != nil {
+				fmt.Printf("Error parsing certificate: %v\n", err)
+				return
+			}
 
-			readCRL, err := ReadCRLFromPEM(*crl)
+			crlBytes, err := ioutil.ReadFile(*crl)
 			if err != nil {
 				fmt.Printf("Error reading CRL: %v\n", err)
 				return
 			}
+			crlBlock, _ := pem.Decode(crlBytes)
+			readCRL, err := x509.ParseRevocationList(crlBlock.Bytes)
+			if err != nil {
+				fmt.Printf("Error parsing CRL: %v\n", err)
+				return
+			}
 
-			if readCRL.IsRevoked(certToValidate.SerialNumber) {
+			revoked := false
+			for _, entry := range readCRL.RevokedCertificateEntries {
+				if entry.SerialNumber.Cmp(certToValidate.SerialNumber) == 0 {
+					revoked = true
+					break
+				}
+			}
+
+			if revoked {
 				fmt.Println("The certificate has been revoked")
 				os.Exit(1)
 			} else {
@@ -14008,19 +12954,31 @@ Subcommands:
 				os.Exit(0)
 			}
 		} else if *pkey == "check" && *crl != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
+			caCertBytes, err := ioutil.ReadFile(*cert)
 			if err != nil {
-				fmt.Println("Error reading certificate:", err)
+				fmt.Println("Error reading CA certificate:", err)
+				return
+			}
+			caCertBlock, _ := pem.Decode(caCertBytes)
+			caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
+			if err != nil {
+				fmt.Println("Error parsing CA certificate:", err)
 				return
 			}
 
-			crl, err := ReadCRLFromPEM(*crl)
+			crlBytes, err := ioutil.ReadFile(*crl)
 			if err != nil {
 				fmt.Printf("Error reading CRL: %v\n", err)
 				os.Exit(1)
 			}
+			crlBlock, _ := pem.Decode(crlBytes)
+			crl, err := x509.ParseRevocationList(crlBlock.Bytes)
+			if err != nil {
+				fmt.Printf("Error parsing CRL: %v\n", err)
+				os.Exit(1)
+			}
 
-			if err := CheckCRL(crl, certificate.PublicKey); err != nil {
+			if err := crl.CheckSignatureFrom(caCert); err != nil {
 				fmt.Println("Verified: false", err)
 				os.Exit(3)
 			}
@@ -16040,7 +14998,7 @@ Subcommands:
 		}
 	}
 
-	if (strings.ToUpper(*alg) == "BLS12381I") && (*pkey == "keygen" || *pkey == "sign" || *pkey == "aggregate" || *pkey == "verify-aggregate" || *pkey == "verify" || *pkey == "derive" || *pkey == "encrypt" || *pkey == "decrypt" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart" || *pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "text" || *pkey == "crl" || *pkey == "validate" || *pkey == "proof" || *pkey == "verify-proof") {
+	if (strings.ToUpper(*alg) == "BLS12381I") && (*pkey == "keygen" || *pkey == "sign" || *pkey == "aggregate" || *pkey == "verify-aggregate" || *pkey == "verify" || *pkey == "derive" || *pkey == "encrypt" || *pkey == "decrypt" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart" || *pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "crl" || *pkey == "validate" || *pkey == "proof" || *pkey == "verify-proof") {
 		var blockType string
 		if *key != "" {
 			pemData, err := ioutil.ReadFile(*key)
@@ -16144,13 +15102,8 @@ Subcommands:
 			fmt.Println(randomArt)
 			os.Exit(0)
 		} else if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the CRL: %v", err)
-			}
-
-			PrintCRLInfo(crl)
-			os.Exit(0)
+			fmt.Println("Error: CRL parsing is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		}
 		if *pkey == "keygen" && *pub2 == "" {
 			ikm := make([]byte, 32)
@@ -16563,256 +15516,29 @@ Subcommands:
 
 			fmt.Printf("%s", decryptedMessage)
 		} else if *pkey == "certgen" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-
-			var privKey bls.PrivateKey[bls.G2]
-			privKey.UnmarshalBinary(keyBytes)
-
-			pubKey := privKey.PublicKey()
-			pubKeyBytes, err := pubKey.MarshalBinary()
-			if err != nil {
-				fmt.Println("Error marshaling public key from PEM:", err)
-				os.Exit(1)
-			}
-			ca := NewCA(keyBytes, pubKeyBytes, validity)
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			certificate, err := ca.IssueCertificate(subject, email, pubKeyBytes, keyBytes, true, validity)
-			if err != nil {
-				fmt.Println("Error issuing certificate:", err)
-				return
-			}
-
-			err = SaveCertificateToPEM(certificate, *cert)
-			if err != nil {
-				fmt.Println("Error saving certificate:", err)
-				return
-			}
-
-			fmt.Println("Certificate issued and saved successfully.")
-			os.Exit(0)
+			fmt.Println("Error: certgen is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "check" && *crl == "" {
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading the certificate:", err)
-				return
-			}
-
-			err = VerifyCertificate(certificate, pk)
-			if err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(1)
-			} else {
-				fmt.Println("Verified: true")
-				os.Exit(0)
-			}
+			fmt.Println("Error: certificate verification is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "text" && *cert != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				csr, err := ReadCSRFromPEM(*cert)
-				if err != nil {
-					fmt.Println("Error loading certificate or CSR:", err)
-					return
-				}
-				PrintInfo(csr)
-			} else {
-				PrintInfo(certificate)
-			}
-			os.Exit(0)
+			fmt.Println("Error: certificate/CSR parsing is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "req" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-
-			var caPrivateKey bls.PrivateKey[bls.G2]
-			caPrivateKey.UnmarshalBinary(keyBytes)
-
-			pubKey := caPrivateKey.PublicKey()
-			pubKeyBytes, err := pubKey.MarshalBinary()
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			csr, err := CreateCSR(subject, email, pubKeyBytes, keyBytes)
-			if err != nil {
-				log.Fatalf("Failed to create CSR: %v", err)
-			}
-
-			err = SaveCSRToPEM(csr, *cert)
-			if err != nil {
-				log.Fatalf("Failed to save CSR: %v", err)
-			}
-
-			fmt.Println("CSR created and saved to", *cert)
-			os.Exit(0)
+			fmt.Println("Error: req is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "x509" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-
-			var privKey bls.PrivateKey[bls.G2]
-			privKey.UnmarshalBinary(keyBytes)
-
-			caCert, err := ReadCertificateFromPEM(*root)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			csr, err := ReadCSRFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CSR: %v", err)
-			}
-
-			ca := &CA{
-				PrivateKey:  keyBytes,
-				Certificate: *caCert,
-			}
-
-			signedCert, err := SignCSR(csr, ca, keyBytes, validity)
-			if err != nil {
-				log.Fatalf("Failed to sign CSR: %v", err)
-			}
-
-			var outputFilename string
-			if flag.Arg(0) == "" {
-				outputFilename = "stdout"
-			} else {
-				outputFilename = flag.Arg(0)
-			}
-
-			err = SaveCertificateToPEM(signedCert, flag.Arg(0))
-			if err != nil {
-				log.Fatalf("Failed to save certificate: %v", err)
-			}
-
-			fmt.Fprintf(os.Stderr, "Certificate signed and saved to %s\n", outputFilename)
-			os.Exit(0)
+			fmt.Println("Error: x509 is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "crl" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-
-			var caPrivateKey bls.PrivateKey[bls.G2]
-			caPrivateKey.UnmarshalBinary(keyBytes)
-
-			pubKey := caPrivateKey.PublicKey()
-			pubKeyBytes, err := pubKey.MarshalBinary()
-
-			cert, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			ca := NewCA(keyBytes, pubKeyBytes, validity)
-
-			crl, err := NewCRL(ca, *crl, validity)
-			if err != nil {
-				fmt.Println("Error generating CRL:", err)
-				return
-			}
-
-			revokedSerials, err := readRevokedSerials(flag.Arg(0))
-			if err != nil {
-				fmt.Printf("Error reading revoked serial numbers: %v\n", err)
-				return
-			}
-
-			for _, serial := range revokedSerials {
-				crl.RevokeCertificate(serial)
-			}
-
-			if err := crl.Sign(ca, cert); err != nil {
-				fmt.Printf("Error signing CRL: %v\n", err)
-				return
-			}
-
-			var outputFile string
-			if len(flag.Args()) > 0 {
-				outputFile = flag.Arg(1)
-			}
-
-			if err := SaveCRLToPEM(crl, outputFile); err != nil {
-				fmt.Printf("Error saving CRL: %v\n", err)
-				return
-			}
-
-			fmt.Println("CRL generated and saved successfully.")
-			os.Exit(0)
+			fmt.Println("Error: crl is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "validate" {
-			certToValidate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Printf("Error reading certificate: %v\n", err)
-				return
-			}
-
-			readCRL, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				return
-			}
-
-			if readCRL.IsRevoked(certToValidate.SerialNumber) {
-				fmt.Println("The certificate has been revoked")
-				os.Exit(1)
-			} else {
-				fmt.Println("The certificate is not revoked")
-				os.Exit(0)
-			}
+			fmt.Println("Error: validate is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "check" && *crl != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading certificate:", err)
-				return
-			}
-
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				os.Exit(1)
-			}
-
-			if err := CheckCRL(crl, certificate.PublicKey); err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(3)
-			}
-
-			fmt.Println("Verified: true")
-			os.Exit(0)
+			fmt.Println("Error: CRL verification is not supported for BLS12381I in this build.")
+			os.Exit(1)
 		} else if *pkey == "proof" {
 			sk, err := readKeyFromPEM(*key, true)
 			if err != nil {
@@ -16896,473 +15622,7 @@ Subcommands:
 		}
 	}
 
-	if (strings.ToUpper(*alg) == "BLS12381I") && (*tcpip == "client" || *tcpip == "server") {
-		if *tcpip == "server" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			port := "8081"
-			if *iport != "" {
-				port = *iport
-			}
-
-			ln, err := net.Listen("tcp", ":"+port)
-			if err != nil {
-				log.Fatal(err)
-			}
-			defer ln.Close()
-
-			fmt.Printf("Server(TUPI) up and listening on port %s\n", port)
-
-			for {
-				var serverPrivKey bls.PrivateKey[bls.G2]
-				serverPrivKey.UnmarshalBinary(keyBytes)
-
-				serverPubKey := serverPrivKey.PublicKey()
-				serverPubKeyBytes, err := serverPubKey.MarshalBinary()
-				if err != nil {
-					log.Println("Error serializing server's public key:", err)
-					return
-				}
-
-				certificate, err := ReadCertificateFromPEM(*cert)
-				if err != nil {
-					fmt.Println("Error reading the certificate:", err)
-					return
-				}
-				if len(certificate.PublicKey) != len(serverPubKeyBytes) || subtle.ConstantTimeCompare(certificate.PublicKey, serverPubKeyBytes) != 1 {
-					log.Fatal("The certificate does not match the private key.")
-				}
-
-				conn, err := ln.Accept()
-				if err != nil {
-					log.Fatal(err)
-				}
-				defer conn.Close()
-
-				certData, err := os.ReadFile(*cert)
-				if err != nil {
-					log.Fatalf("Error reading the certificate: %v", err)
-				}
-
-				_, err = conn.Write(certData)
-				if err != nil {
-					log.Printf("Error sending the certificate to the client: %v", err)
-					return
-				}
-
-				clientPublicKeyBytes := make([]byte, 96)
-				_, err = conn.Read(clientPublicKeyBytes)
-				if err != nil {
-					if err == io.EOF {
-						fmt.Println("Client disconnected.")
-					} else {
-						log.Println("Error reading client's public key:", err)
-					}
-					return
-				}
-
-				var clientPubKey bls12381.G2
-				err = clientPubKey.SetBytes(clientPublicKeyBytes)
-				if err != nil {
-					log.Println("Error processing client's public key:", err)
-					return
-				}
-
-				conn.Write(certificate.PublicKey)
-
-				baseG1 := bls12381.G1Generator()
-				pairingResult := bls12381.Pair(baseG1, &clientPubKey)
-
-				serverPrivKeyBytes, err := serverPrivKey.MarshalBinary()
-				if err != nil {
-					log.Fatal(err)
-				}
-
-				serverPrivScalar := new(ff.Scalar)
-				serverPrivScalar.SetBytes(serverPrivKeyBytes)
-
-				sharedKey := new(bls12381.Gt)
-				sharedKey.Exp(pairingResult, serverPrivScalar)
-
-				sharedBytes, err := sharedKey.MarshalBinary()
-				if err != nil {
-					log.Fatalf("Error serializing shared key: %v", err)
-				}
-
-				handshake := append(clientPublicKeyBytes, serverPubKeyBytes...)
-				handshake = append(handshake, sharedBytes...)
-
-				signature := bls.Sign(&serverPrivKey, handshake)
-				conn.Write(signature)
-
-				var pubKey bls.PublicKey[bls.G2]
-				err = pubKey.UnmarshalBinary(clientPublicKeyBytes)
-				if err != nil {
-					fmt.Println("Error unmarshaling public key:", err)
-					os.Exit(1)
-				}
-
-				signatureBytes := make([]byte, 96)
-				_, err = conn.Read(signatureBytes)
-				if err != nil {
-					log.Fatal("Error reading server's signature:", err)
-				}
-
-				validClientSignature := bls.Verify(&pubKey, handshake, signatureBytes)
-				if !validClientSignature {
-					log.Fatal("Client's signature verification failed")
-				} else {
-					fmt.Println("Handshake completed")
-				}
-
-				clientPubKeyPEM := pem.EncodeToMemory(&pem.Block{
-					Type:  "BLS12381I PUBLIC KEY",
-					Bytes: clientPublicKeyBytes,
-				})
-
-				fmt.Printf("%s\n", clientPubKeyPEM)
-
-				clientAddr := conn.RemoteAddr()
-				currentTime := time.Now().Format("2006/01/02 15:04:05")
-				fmt.Printf("%s Client(TUPI) %s connected via secure channel.\n", currentTime, clientAddr)
-
-				whirlpoolHash := whirlpool.New()
-				whirlpoolHash.Write(sharedBytes)
-				whirlpoolHashSum := whirlpoolHash.Sum(nil)
-				/*
-					var block cipher.Block
-					var size int
-					if strings.ToUpper(*paramset) == "A" {
-						block, err = anubis.NewWithKeySize(whirlpoolHashSum[:], 40)
-						size = 16
-					} else if strings.ToUpper(*paramset) == "B" {
-						block, err = curupira1.NewCipher(whirlpoolHashSum[:24])
-						size = 12
-					}
-					if err != nil {
-						log.Fatal("Error creating Anubis cipher:", err)
-					}
-
-					aead, err := eax.NewEAX(block, size)
-					if err != nil {
-						log.Fatal("Error creating AEAD:", err)
-					}
-				*/
-
-				cipher, err := curupira1.NewCipher(whirlpoolHashSum[:24])
-				if err != nil {
-					log.Fatal("Error creating Curupira cipher instance:", err)
-				}
-
-				aead := curupira1.NewLetterSoup(cipher)
-
-				for {
-					buf := make([]byte, 1024)
-					n, err := conn.Read(buf)
-					if err != nil {
-						if err == io.EOF {
-							log.Fatal("Client disconnected.")
-						}
-						log.Println("Error reading data from client:", err)
-						return
-					}
-					/*
-						nonce, ciphertext := buf[:aead.NonceSize()], buf[aead.NonceSize():n]
-
-						plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
-						if err != nil {
-							log.Println("Error decrypting data:", err)
-							return
-						}
-					*/
-
-					nonce, tag, msg := buf[:12], buf[12:24], buf[24:n]
-
-					aead.SetIV(nonce)
-
-					plaintext := make([]byte, len(msg))
-					aead.Decrypt(plaintext, msg)
-
-					ciphertext := make([]byte, len(plaintext))
-					aead.Encrypt(ciphertext, plaintext)
-					aead.Update(nil)
-					tagEnc := aead.GetTag(nil, 96)
-
-					if subtle.ConstantTimeCompare(tag, tagEnc) != 1 {
-						log.Fatal("Error: authentication verification failed!")
-					}
-
-					fmt.Printf("Client response: %s\n", string(plaintext))
-
-					reader := bufio.NewReader(os.Stdin)
-					fmt.Print("Text to be sent: ")
-					response, err := reader.ReadString('\n')
-					if err != nil {
-						log.Fatal("Error reading input:", err)
-					}
-					response = response[:len(response)-1]
-					/*
-						ciphertextResponse := aead.Seal(nonce, nonce, []byte(response), nil)
-					*/
-
-					nonce = make([]byte, 12)
-					if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-						log.Fatal(err)
-					}
-					aead.SetIV(nonce)
-
-					ciphertext = make([]byte, len([]byte(response)))
-					aead.Encrypt(ciphertext, []byte(response))
-					aead.Update(nil)
-					tag = aead.GetTag(nil, 96)
-
-					ciphertextResponse := append(nonce, tag...)
-					ciphertextResponse = append(ciphertextResponse, ciphertext...)
-
-					_, err = conn.Write(ciphertextResponse)
-					if err != nil {
-						log.Fatal("Error sending encrypted data:", err)
-					}
-				}
-			}
-		} else {
-			ipport := "127.0.0.1:8081"
-			if *iport != "" {
-				ipport = *iport
-			}
-			conn, err := net.Dial("tcp", ipport)
-			if err != nil {
-				log.Fatal(err)
-			}
-			defer conn.Close()
-
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			var clientPrivKey bls.PrivateKey[bls.G2]
-			clientPrivKey.UnmarshalBinary(keyBytes)
-
-			clientPubKey := clientPrivKey.PublicKey()
-
-			clientPubKeyBytes, err := clientPubKey.MarshalBinary()
-			if err != nil {
-				log.Fatal("Error serializing client's public key:", err)
-			}
-
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading the certificate:", err)
-				return
-			}
-			if len(certificate.PublicKey) != len(clientPubKeyBytes) || subtle.ConstantTimeCompare(certificate.PublicKey, clientPubKeyBytes) != 1 {
-				log.Fatal("The certificate does not match the private key.")
-			}
-
-			conn.Write(certificate.PublicKey)
-
-			certData := make([]byte, 2048)
-			n, err := conn.Read(certData)
-			if err != nil && err != io.EOF {
-				log.Fatalf("Error reading the server certificate: %v", err)
-			}
-
-			certBlock, _ := pem.Decode(certData)
-			if certBlock == nil {
-				return
-			}
-
-			if certBlock.Type != strings.ToUpper(*alg)+" CERTIFICATE" {
-				return
-			}
-
-			var cert Certificate
-			_, err = asn1.Unmarshal(certBlock.Bytes, &cert)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			fmt.Println("Issuer:")
-			fmt.Println("       ", cert.Issuer)
-			fmt.Println("Subject:")
-			fmt.Println("       ", cert.Subject)
-			fmt.Printf("Expiry: %s \n", cert.NotAfter.Format("Monday, 02-Jan-06 15:04:05 MST"))
-
-			fmt.Println(string(certData[:n]))
-
-			serverPubKeyBytes := make([]byte, 96)
-			_, err = conn.Read(serverPubKeyBytes)
-			if err != nil {
-				log.Fatal("Error reading server's public key:", err)
-			}
-
-			var serverPubKey bls12381.G2
-			err = serverPubKey.SetBytes(serverPubKeyBytes)
-			if err != nil {
-				log.Fatal("Error processing server's public key:", err)
-			}
-
-			baseG1 := bls12381.G1Generator()
-
-			pairing := bls12381.Pair(baseG1, &serverPubKey)
-
-			clientKeyBytes, err := clientPrivKey.MarshalBinary()
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			clientPrivKeyBigInt := new(big.Int).SetBytes(clientKeyBytes)
-			clientPrivScalar := new(ff.Scalar)
-			clientPrivScalar.SetBytes(clientPrivKeyBigInt.Bytes())
-
-			sharedKey := new(bls12381.Gt)
-			sharedKey.Exp(pairing, clientPrivScalar)
-
-			sharedBytes, err := sharedKey.MarshalBinary()
-			if err != nil {
-				log.Fatalf("Error serializing shared key: %v", err)
-			}
-
-			var pubKey bls.PublicKey[bls.G2]
-			err = pubKey.UnmarshalBinary(serverPubKeyBytes)
-			if err != nil {
-				fmt.Println("Error unmarshaling public key:", err)
-				os.Exit(1)
-			}
-
-			signatureBytes := make([]byte, 96)
-			_, err = conn.Read(signatureBytes)
-			if err != nil {
-				log.Fatal("Error reading server's signature:", err)
-			}
-
-			handshake := append(clientPubKeyBytes, serverPubKeyBytes...)
-			handshake = append(handshake, sharedBytes...)
-
-			valid := bls.Verify(&pubKey, handshake, signatureBytes)
-			if !valid {
-				log.Fatal("Failed to verify the shared key's signature")
-			}
-
-			sessionKeySignature := bls.Sign(&clientPrivKey, handshake)
-
-			_, err = conn.Write(sessionKeySignature)
-			if err != nil {
-				log.Fatal("Error sending session key signature:", err)
-			}
-
-			whirlpoolHash := whirlpool.New()
-			whirlpoolHash.Write(sharedBytes)
-			whirlpoolHashSum := whirlpoolHash.Sum(nil)
-			/*
-				var block cipher.Block
-				var size int
-				if strings.ToUpper(*paramset) == "A" {
-					block, err = anubis.NewWithKeySize(whirlpoolHashSum[:], 40)
-					size = 16
-				} else if strings.ToUpper(*paramset) == "B" {
-					block, err = curupira1.NewCipher(whirlpoolHashSum[:24])
-					size = 12
-				}
-				if err != nil {
-					log.Fatal("Error creating Anubis cipher:", err)
-				}
-
-				aead, err := eax.NewEAX(block, size)
-				if err != nil {
-					log.Fatal("Error creating AEAD:", err)
-				}
-			*/
-
-			cipher, err := curupira1.NewCipher(whirlpoolHashSum[:24])
-			if err != nil {
-				log.Fatal("Error creating Curupira cipher instance:", err)
-			}
-
-			aead := curupira1.NewLetterSoup(cipher)
-
-			for {
-				reader := bufio.NewReader(os.Stdin)
-				fmt.Print("Text to be sent: ")
-				message, err := reader.ReadString('\n')
-				if err != nil {
-					log.Fatal("Error reading input:", err)
-				}
-				message = message[:len(message)-1]
-				/*
-					nonce := make([]byte, aead.NonceSize())
-					if _, err := rand.Read(nonce); err != nil {
-						log.Fatal("Error generating nonce:", err)
-					}
-
-					ciphertext := aead.Seal(nonce, nonce, []byte(message), nil)
-				*/
-
-				nonce := make([]byte, 12)
-				if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-					log.Fatal(err)
-				}
-				aead.SetIV(nonce)
-
-				ciphertext := make([]byte, len([]byte(message)))
-				aead.Encrypt(ciphertext, []byte(message))
-				aead.Update(nil)
-				tag := aead.GetTag(nil, 96)
-
-				output := append(nonce, tag...)
-				output = append(output, ciphertext...)
-
-				_, err = conn.Write(output)
-				if err != nil {
-					log.Fatal("Error sending encrypted data:", err)
-				}
-
-				buf := make([]byte, 1024)
-				n, err := conn.Read(buf)
-				if err != nil {
-					if err == io.EOF {
-						fmt.Println("Server closed the connection. Exiting...")
-						break
-					} else {
-						log.Fatal("Error reading data from the server:", err)
-					}
-				}
-				/*
-					nonce, ciphertext = buf[:aead.NonceSize()], buf[aead.NonceSize():n]
-
-					plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
-					if err != nil {
-						log.Fatal("Error decrypting data:", err)
-					}
-				*/
-
-				nonce, tag, msg := buf[:12], buf[12:24], buf[24:n]
-
-				aead.SetIV(nonce)
-
-				plaintext := make([]byte, len(msg))
-				aead.Decrypt(plaintext, msg)
-
-				ciphertext = make([]byte, len(plaintext))
-				aead.Encrypt(ciphertext, plaintext)
-				aead.Update(nil)
-				tagEnc := aead.GetTag(nil, 96)
-
-				if len(tag) != len(tagEnc) || subtle.ConstantTimeCompare(tag, tagEnc) != 1 {
-					log.Fatal("Error: authentication verification failed!")
-				}
-
-				fmt.Printf("Server response: %s\n", string(plaintext))
-			}
-			os.Exit(0)
-		}
-	}
-
-	if (strings.ToUpper(*alg) == "BN256I") && (*pkey == "keygen" || *pkey == "sign" || *pkey == "aggregate" || *pkey == "verify" || *pkey == "derive" || *pkey == "derive-scalar" || *pkey == "encrypt" || *pkey == "decrypt" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart" || *pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "text" || *pkey == "crl" || *pkey == "validate") {
+	if (strings.ToUpper(*alg) == "BN256I") && (*pkey == "keygen" || *pkey == "sign" || *pkey == "aggregate" || *pkey == "verify" || *pkey == "derive" || *pkey == "derive-scalar" || *pkey == "encrypt" || *pkey == "decrypt" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart" || *pkey == "certgen" || *pkey == "x509" || *pkey == "req" || *pkey == "check" || *pkey == "crl" || *pkey == "validate") {
 		var blockType string
 		if *key != "" {
 			pemData, err := ioutil.ReadFile(*key)
@@ -17462,13 +15722,8 @@ Subcommands:
 			fmt.Println(randomArt)
 			os.Exit(0)
 		} else if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the CRL: %v", err)
-			}
-
-			PrintCRLInfo(crl)
-			os.Exit(0)
+			fmt.Println("Error: CRL parsing is not supported for BN256I in this build.")
+			os.Exit(1)
 		}
 		if *pkey == "keygen" {
 			sk, _, err := bn256.RandomG2(rand.Reader)
@@ -17899,244 +16154,29 @@ Subcommands:
 			decryptedMessage := decryptBN(deserializedC1, deserializedC2, deserializedMessage, skBigInt, myHash)
 			fmt.Printf("%s", decryptedMessage)
 		} else if *pkey == "certgen" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				os.Exit(1)
-			}
-
-			var privKey big.Int
-			privKey.SetBytes(sk)
-			pk := new(bn256.G2).ScalarBaseMult(&privKey)
-
-			ca := NewCA(sk, pk.Marshal(), validity)
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			certificate, err := ca.IssueCertificate(subject, email, pk.Marshal(), sk, true, validity)
-			if err != nil {
-				fmt.Println("Error issuing certificate:", err)
-				return
-			}
-
-			err = SaveCertificateToPEM(certificate, *cert)
-			if err != nil {
-				fmt.Println("Error saving certificate:", err)
-				return
-			}
-
-			fmt.Println("Certificate issued and saved successfully.")
-			os.Exit(0)
+			fmt.Println("Error: certgen is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "check" && *crl == "" {
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading the certificate:", err)
-				return
-			}
-
-			err = VerifyCertificate(certificate, pk)
-			if err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(1)
-			} else {
-				fmt.Println("Verified: true")
-				os.Exit(0)
-			}
+			fmt.Println("Error: certificate verification is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "text" && *cert != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				csr, err := ReadCSRFromPEM(*cert)
-				if err != nil {
-					fmt.Println("Error loading certificate or CSR:", err)
-					return
-				}
-				PrintInfo(csr)
-			} else {
-				PrintInfo(certificate)
-			}
-			os.Exit(0)
+			fmt.Println("Error: certificate/CSR parsing is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "req" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				os.Exit(1)
-			}
-
-			subject := pkix.Name{
-				CommonName:         name,
-				SerialNumber:       number,
-				Country:            []string{country},
-				Province:           []string{province},
-				Locality:           []string{locality},
-				Organization:       []string{organization},
-				OrganizationalUnit: []string{organizationunit},
-				StreetAddress:      []string{street},
-				PostalCode:         []string{postalcode},
-			}
-
-			var privKey big.Int
-			privKey.SetBytes(sk)
-			pk := new(bn256.G2).ScalarBaseMult(&privKey)
-
-			csr, err := CreateCSR(subject, email, pk.Marshal(), sk)
-			if err != nil {
-				log.Fatalf("Failed to create CSR: %v", err)
-			}
-
-			err = SaveCSRToPEM(csr, *cert)
-			if err != nil {
-				log.Fatalf("Failed to save CSR: %v", err)
-			}
-
-			fmt.Println("CSR created and saved to", *cert)
-			os.Exit(0)
+			fmt.Println("Error: req is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "x509" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				os.Exit(1)
-			}
-
-			caCert, err := ReadCertificateFromPEM(*root)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			csr, err := ReadCSRFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CSR: %v", err)
-			}
-
-			ca := &CA{
-				PrivateKey:  sk,
-				Certificate: *caCert,
-			}
-
-			signedCert, err := SignCSR(csr, ca, sk, validity)
-			if err != nil {
-				log.Fatalf("Failed to sign CSR: %v", err)
-			}
-
-			var outputFilename string
-			if flag.Arg(0) == "" {
-				outputFilename = "stdout"
-			} else {
-				outputFilename = flag.Arg(0)
-			}
-
-			err = SaveCertificateToPEM(signedCert, flag.Arg(0))
-			if err != nil {
-				log.Fatalf("Failed to save certificate: %v", err)
-			}
-
-			fmt.Fprintf(os.Stderr, "Certificate signed and saved to %s\n", outputFilename)
-			os.Exit(0)
+			fmt.Println("Error: x509 is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "crl" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				os.Exit(1)
-			}
-
-			var privKey big.Int
-			privKey.SetBytes(sk)
-			pk := new(bn256.G2).ScalarBaseMult(&privKey)
-
-			cert, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				log.Fatalf("Failed to read CA certificate: %v", err)
-			}
-
-			ca := NewCA(sk, pk.Marshal(), validity)
-
-			crl, err := NewCRL(ca, *crl, validity)
-			if err != nil {
-				fmt.Println("Error generating CRL:", err)
-				return
-			}
-
-			revokedSerials, err := readRevokedSerials(flag.Arg(0))
-			if err != nil {
-				fmt.Printf("Error reading revoked serial numbers: %v\n", err)
-				return
-			}
-
-			for _, serial := range revokedSerials {
-				crl.RevokeCertificate(serial)
-			}
-
-			if err := crl.Sign(ca, cert); err != nil {
-				fmt.Printf("Error signing CRL: %v\n", err)
-				return
-			}
-
-			var outputFile string
-			if len(flag.Args()) > 0 {
-				outputFile = flag.Arg(1)
-			}
-
-			if err := SaveCRLToPEM(crl, outputFile); err != nil {
-				fmt.Printf("Error saving CRL: %v\n", err)
-				return
-			}
-
-			fmt.Println("CRL generated and saved successfully.")
-			os.Exit(0)
+			fmt.Println("Error: crl is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "validate" {
-			certToValidate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Printf("Error reading certificate: %v\n", err)
-				return
-			}
-
-			readCRL, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				return
-			}
-
-			if readCRL.IsRevoked(certToValidate.SerialNumber) {
-				fmt.Println("The certificate has been revoked")
-				os.Exit(1)
-			} else {
-				fmt.Println("The certificate is not revoked")
-				os.Exit(0)
-			}
+			fmt.Println("Error: validate is not supported for BN256I in this build.")
+			os.Exit(1)
 		} else if *pkey == "check" && *crl != "" {
-			certificate, err := ReadCertificateFromPEM(*cert)
-			if err != nil {
-				fmt.Println("Error reading certificate:", err)
-				return
-			}
-
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				fmt.Printf("Error reading CRL: %v\n", err)
-				os.Exit(1)
-			}
-
-			if err := CheckCRL(crl, certificate.PublicKey); err != nil {
-				fmt.Println("Verified: false", err)
-				os.Exit(3)
-			}
-
-			fmt.Println("Verified: true")
-			os.Exit(0)
+			fmt.Println("Error: CRL verification is not supported for BN256I in this build.")
+			os.Exit(1)
 		}
 	}
 
@@ -18270,14 +16310,6 @@ Subcommands:
 			pubFile.Read(pubBuf)
 			randomArt := randomart.FromString(string(pubBuf))
 			fmt.Println(randomArt)
-			os.Exit(0)
-		} else if *pkey == "text" && *key == "" && *crl != "" {
-			crl, err := ReadCRLFromPEM(*crl)
-			if err != nil {
-				log.Fatalf("Error reading the CRL: %v", err)
-			}
-
-			PrintCRLInfo(crl)
 			os.Exit(0)
 		}
 		if *pkey == "setup" {
@@ -22469,19 +20501,34 @@ Subcommands:
 			log.Fatal("Failed to parse certificate:", err)
 		}
 
-		signature := fmt.Sprintf("%s", certa.SignatureAlgorithm)
-		if signature == "ECDSA-SHA256" || signature == "ECDSA-SHA384" || signature == "ECDSA-SHA512" {
-			*alg = "EC"
-		} else if signature == "99" {
-			*alg = "SM2"
-		} else if signature == "Ed25519" {
-			*alg = "ED25519"
-		} else if signature == "SHA256-RSA" || signature == "SHA384-RSA" || signature == "SHA512-RSA" {
-			*alg = "RSA"
-		} else if _, err := e521.ParsePublicKey(certa.RawSubjectPublicKeyInfo); err == nil {
-			*alg = "E-521"
+		if fmt.Sprintf("%s", certa.SignatureAlgorithm) == "0" {
+			// Pode ser ML-DSA, E-521 ou GOST2012
+			certaStd, err := x509.ParseCertificate(certPemBlock.Bytes)
+			if err == nil {
+				if _, ok := certaStd.PublicKey.(*mldsa.PublicKey); ok {
+					*alg = "ML-DSA"
+				}
+			}
+			if *alg != "ML-DSA" {
+				if _, err := e521.ParsePublicKey(certa.RawSubjectPublicKeyInfo); err == nil {
+					*alg = "E-521"
+				} else {
+					*alg = "GOST2012"
+				}
+			}
 		} else {
-			*alg = "GOST2012"
+			switch certa.PublicKey.(type) {
+			case *ecdsa.PublicKey:
+				if pub, ok := certa.PublicKey.(*ecdsa.PublicKey); ok && pub.Curve == sm2.P256() {
+					*alg = "SM2"
+				} else {
+					*alg = "EC"
+				}
+			case *rsa.PublicKey:
+				*alg = "RSA"
+			case ed25519.PublicKey:
+				*alg = "ED25519"
+			}
 		}
 
 		if *pkey == "modulus" && strings.ToUpper(*alg) == "RSA" {
@@ -22498,11 +20545,11 @@ Subcommands:
 			fmt.Printf("Public=%X\n", certaPublicKey)
 			os.Exit(0)
 		} else if *pkey == "modulus" && (strings.ToUpper(*alg) == "GOST2012") {
-			certa, err := gostx509.ParseCertificate(certPemBlock.Bytes)
+			certaGost, err := gostx509.ParseCertificate(certPemBlock.Bytes)
 			if err != nil {
 				log.Fatal("Failed to parse GOST certificate:", err)
 			}
-			var certaPublicKey = certa.PublicKey.(*gost3410.PublicKey)
+			var certaPublicKey = certaGost.PublicKey.(*gost3410.PublicKey)
 			fmt.Printf("Public.X=%X\n", certaPublicKey.X)
 			fmt.Printf("Public.Y=%X\n", certaPublicKey.Y)
 			os.Exit(0)
@@ -22526,7 +20573,6 @@ Subcommands:
 				log.Fatal(err)
 			}
 
-			// Popular EmailAddresses a partir do Subject (OID 1.2.840.113549.1.9.1)
 			if len(certa.EmailAddresses) == 0 {
 				for _, atv := range certa.Subject.Names {
 					if atv.Type.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1}) {
@@ -22601,33 +20647,86 @@ Subcommands:
 			}
 		}
 
+		if *alg == "ML-DSA" {
+			certaStd, err := x509.ParseCertificate(certPemBlock.Bytes)
+			if err != nil {
+				log.Fatal("Failed to parse ML-DSA certificate:", err)
+			}
+
+			if *pkey == "modulus" {
+				certaPublicKey, ok := certaStd.PublicKey.(*mldsa.PublicKey)
+				if !ok {
+					log.Fatal("Public key is not ML-DSA")
+				}
+				fmt.Printf("Public=%X\n", certaPublicKey.Bytes())
+				os.Exit(0)
+			}
+
+			var buf2 bytes.Buffer
+			buf2.Grow(4096)
+
+			buf2.WriteString(fmt.Sprintf("Certificate:\n"))
+			buf2.WriteString(fmt.Sprintf("%4sData:\n", ""))
+			printVersion(certaStd.Version, &buf2)
+			buf2.WriteString(fmt.Sprintf("%8sSerial Number : %d (%X)\n", "", certaStd.SerialNumber, certaStd.SerialNumber))
+			buf2.WriteString(fmt.Sprintf("%8sCommonName    : %s \n", "", certaStd.Subject.CommonName))
+			buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s \n", "", certaStd.EmailAddresses))
+			buf2.WriteString(fmt.Sprintf("%8sIsCA          : %v \n", "", certaStd.IsCA))
+
+			buf2.WriteString(fmt.Sprintf("%8sIssuer\n            ", ""))
+			printName(certaStd.Issuer.Names, &buf2)
+			buf2.WriteString(fmt.Sprintf("%8sSubject\n            ", ""))
+			printName(certaStd.Subject.Names, &buf2)
+
+			buf2.WriteString(fmt.Sprintf("%8sValidity\n", ""))
+			buf2.WriteString(fmt.Sprintf("%12sNot Before: %s\n", "", certaStd.NotBefore.Format("Jan 2 15:04:05 2006 MST")))
+			buf2.WriteString(fmt.Sprintf("%12sNot After : %s\n", "", certaStd.NotAfter.Format("Jan 2 15:04:05 2006 MST")))
+
+			certaPublicKey, ok := certaStd.PublicKey.(*mldsa.PublicKey)
+			if !ok {
+				log.Fatal("Public key is not ML-DSA")
+			}
+			buf2.WriteString(fmt.Sprintf("%8sPub\n", ""))
+			splitz := SplitSubN(hex.EncodeToString(certaPublicKey.Bytes()), 2)
+			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
+				buf2.WriteString(fmt.Sprintf("            %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
+			}
+
+			buf2.WriteString(fmt.Sprintf("%8sSubjectKeyId  : %x \n", "", certaStd.SubjectKeyId))
+			buf2.WriteString(fmt.Sprintf("%8sAuthorityKeyId: %x \n", "", certaStd.AuthorityKeyId))
+
+			buf2.WriteString(fmt.Sprintf("%4sSignature Algorithm: %s\n", "", certaStd.SignatureAlgorithm.String()))
+			sigHex := hex.EncodeToString(certaStd.Signature)
+			splitSig := SplitSubN(sigHex, 2)
+			for _, chunk := range split(strings.Trim(fmt.Sprint(splitSig), "[]"), 54) {
+				buf2.WriteString(fmt.Sprintf("         %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
+			}
+
+			fmt.Print(buf2.String())
+
+			ok2 := time.Now().Before(certaStd.NotAfter)
+			fmt.Println("IsValid:", ok2)
+
+			if ok2 {
+				os.Exit(0)
+			} else {
+				os.Exit(1)
+			}
+		}
+
 		if *alg == "GOST2012" {
-			var certPEM []byte
-			file, err := os.Open(*cert)
-			if err != nil {
-				log.Println(err)
-			}
-			info, err := file.Stat()
-			if err != nil {
-				log.Println(err)
-			}
-			buf := make([]byte, info.Size())
-			file.Read(buf)
-			certPEM = buf
-			var certPemBlock, _ = pem.Decode([]byte(certPEM))
-			certa, err := gostx509.ParseCertificate(certPemBlock.Bytes)
+			certaGost, err := gostx509.ParseCertificate(certPemBlock.Bytes)
 			if err != nil {
 				log.Fatal("Failed to parse GOST certificate:", err)
 			}
 
 			if *pkey == "modulus" {
-				var certaPublicKey = certa.PublicKey.(*gost3410.PublicKey)
+				var certaPublicKey = certaGost.PublicKey.(*gost3410.PublicKey)
 				fmt.Printf("Public.X=%X\n", certaPublicKey.X)
 				fmt.Printf("Public.Y=%X\n", certaPublicKey.Y)
 				os.Exit(0)
 			}
 
-			// --- Extrair OID do SignatureAlgorithm diretamente do certificado bruto ---
 			type certificateASN1 struct {
 				TBSCertificate     asn1.RawValue
 				SignatureAlgorithm asn1.RawValue
@@ -22660,24 +20759,24 @@ Subcommands:
 
 			buf2.WriteString(fmt.Sprintf("Certificate:\n"))
 			buf2.WriteString(fmt.Sprintf("%4sData:\n", ""))
-			printVersion(certa.Version, &buf2)
-			buf2.WriteString(fmt.Sprintf("%8sSerial Number : %d (%X)\n", "", certa.SerialNumber, certa.SerialNumber))
-			buf2.WriteString(fmt.Sprintf("%8sCommonName    : %s \n", "", certa.Subject.CommonName))
-			buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s \n", "", certa.EmailAddresses))
-			buf2.WriteString(fmt.Sprintf("%8sIsCA          : %v \n", "", certa.IsCA))
+			printVersion(certaGost.Version, &buf2)
+			buf2.WriteString(fmt.Sprintf("%8sSerial Number : %d (%X)\n", "", certaGost.SerialNumber, certaGost.SerialNumber))
+			buf2.WriteString(fmt.Sprintf("%8sCommonName    : %s \n", "", certaGost.Subject.CommonName))
+			buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s \n", "", certaGost.EmailAddresses))
+			buf2.WriteString(fmt.Sprintf("%8sIsCA          : %v \n", "", certaGost.IsCA))
 
-			buf2.WriteString(fmt.Sprintf("%8sCurve         : %s \n", "", certa.PublicKey.(*gost3410.PublicKey).C.Name))
+			buf2.WriteString(fmt.Sprintf("%8sCurve         : %s \n", "", certaGost.PublicKey.(*gost3410.PublicKey).C.Name))
 
 			buf2.WriteString(fmt.Sprintf("%8sIssuer\n            ", ""))
-			printName(certa.Issuer.Names, &buf2)
+			printName(certaGost.Issuer.Names, &buf2)
 			buf2.WriteString(fmt.Sprintf("%8sSubject\n            ", ""))
-			printName(certa.Subject.Names, &buf2)
+			printName(certaGost.Subject.Names, &buf2)
 
 			buf2.WriteString(fmt.Sprintf("%8sValidity\n", ""))
-			buf2.WriteString(fmt.Sprintf("%12sNot Before: %s\n", "", certa.NotBefore.Format("Jan 2 15:04:05 2006 MST")))
-			buf2.WriteString(fmt.Sprintf("%12sNot After : %s\n", "", certa.NotAfter.Format("Jan 2 15:04:05 2006 MST")))
+			buf2.WriteString(fmt.Sprintf("%12sNot Before: %s\n", "", certaGost.NotBefore.Format("Jan 2 15:04:05 2006 MST")))
+			buf2.WriteString(fmt.Sprintf("%12sNot After : %s\n", "", certaGost.NotAfter.Format("Jan 2 15:04:05 2006 MST")))
 
-			var certaPublicKey = certa.PublicKey.(*gost3410.PublicKey)
+			var certaPublicKey = certaGost.PublicKey.(*gost3410.PublicKey)
 			x := certaPublicKey.X.Bytes()
 			c := []byte{}
 			c = append(c, x...)
@@ -22695,11 +20794,11 @@ Subcommands:
 				buf2.WriteString(fmt.Sprintf("            %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
 			}
 
-			buf2.WriteString(fmt.Sprintf("%8sSubjectKeyId  : %x \n", "", certa.SubjectKeyId))
-			buf2.WriteString(fmt.Sprintf("%8sAuthorityKeyId: %x \n", "", certa.AuthorityKeyId))
+			buf2.WriteString(fmt.Sprintf("%8sSubjectKeyId  : %x \n", "", certaGost.SubjectKeyId))
+			buf2.WriteString(fmt.Sprintf("%8sAuthorityKeyId: %x \n", "", certaGost.AuthorityKeyId))
 
 			buf2.WriteString(fmt.Sprintf("%4sSignature Algorithm: %s\n", "", sigAlgName))
-			sigHex := hex.EncodeToString(certa.Signature)
+			sigHex := hex.EncodeToString(certaGost.Signature)
 			splitSig := SplitSubN(sigHex, 2)
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitSig), "[]"), 54) {
 				buf2.WriteString(fmt.Sprintf("         %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
@@ -22707,7 +20806,7 @@ Subcommands:
 
 			fmt.Print(buf2.String())
 
-			ok := time.Now().Before(certa.NotAfter)
+			ok := time.Now().Before(certaGost.NotAfter)
 			fmt.Println("IsValid:", ok)
 
 			if ok {
@@ -22717,15 +20816,7 @@ Subcommands:
 			}
 		}
 
-		pemData, err := ioutil.ReadFile(*cert)
-		if err != nil {
-			log.Fatal(err)
-		}
-		block, rest := pem.Decode([]byte(pemData))
-		if block == nil || len(rest) > 0 {
-			log.Fatal("Certificate decoding error")
-		}
-
+		// Fallback para algoritmos clássicos (RSA, EC, Ed25519, SM2)
 		result, err := certinfo.CertificateText(certa.ToX509())
 		if err != nil {
 			log.Fatal(err)
@@ -22779,6 +20870,8 @@ Subcommands:
 			*alg = "ED25519"
 		} else if signature == "SHA256-RSA" || signature == "SHA384-RSA" || signature == "SHA512-RSA" {
 			*alg = "RSA"
+		} else if signature == "ML-DSA-44" || signature == "ML-DSA-65" || signature == "ML-DSA-87" {
+			*alg = "ML-DSA"
 		} else if isE521Signature(certa.Raw) {
 			*alg = "E-521"
 		} else if signature == "0" {
@@ -23453,12 +21546,15 @@ Subcommands:
 			if err != nil {
 				log.Fatal("Failed to parse the existing CRL:", err)
 			}
-			for _, revokedCert := range existingCRL.RevokedCertificates {
+			for _, revokedCert := range existingCRL.RevokedCertificateEntries {
 				serialKey := revokedCert.SerialNumber.String()
 				if existingSerialNumbers[serialKey] {
 					continue
 				}
-				revokedCerts = append(revokedCerts, revokedCert)
+				revokedCerts = append(revokedCerts, pkix.RevokedCertificate{
+					SerialNumber:   revokedCert.SerialNumber,
+					RevocationTime: revokedCert.RevocationTime,
+				})
 				existingSerialNumbers[serialKey] = true
 			}
 		}
@@ -23483,8 +21579,7 @@ Subcommands:
 		}
 
 		var crlBytes []byte
-		
-		// --- DESVIO PARA ED521 ---
+
 		if strings.ToUpper(*alg) == "ED521" {
 			caPriv, err := DecodeE521PrivateKey(issuerKeyPEM)
 			if err != nil {
@@ -23500,7 +21595,6 @@ Subcommands:
 				log.Fatalf("Failed to parse Ed521 CA cert: %v", err)
 			}
 
-			// AKI = SHA-1 da chave pública da CA
 			pubInfo := caCert.TBSCertificate.PublicKey
 			aki := sha1.Sum(pubInfo.PublicKey.Bytes)
 
@@ -23524,24 +21618,51 @@ Subcommands:
 			if err != nil {
 				log.Fatalf("Failed to create Ed521 CRL: %v", err)
 			}
-
-			var output *os.File
-			if flag.Arg(1) == "" {
-				output = os.Stdout
-			} else {
-				file, err := os.Create(flag.Arg(1))
-				if err != nil {
-					log.Fatal(err)
-				}
-				defer file.Close()
-				output = file
+			crlBytes = crlDER
+		} else if strings.ToUpper(*alg) == "ML-DSA" {
+			keyBlock, _ := pem.Decode(issuerKeyPEM)
+			if keyBlock == nil {
+				log.Fatal("Failed to decode private key PEM")
 			}
-			pem.Encode(output, &pem.Block{Type: "X509 CRL", Bytes: crlDER})
-			os.Exit(0)
-		}
-		
-		if strings.ToUpper(*alg) == "GOST2012" {
-			// --- Construção manual do CRL para GOST2012 ---
+			var keyBytes []byte
+			if IsEncryptedPEMBlock(keyBlock) {
+				keyBytes, err = DecryptPEMBlock(keyBlock, []byte(*pwd))
+				if err != nil {
+					log.Fatal("Failed to decrypt private key:", err)
+				}
+			} else {
+				keyBytes = keyBlock.Bytes
+			}
+			parsedSK, err := x509.ParsePKCS8PrivateKey(keyBytes)
+			if err != nil {
+				log.Fatal("Failed to parse ML-DSA private key:", err)
+			}
+			caSK, ok := parsedSK.(*mldsa.PrivateKey)
+			if !ok {
+				log.Fatal("Private key is not ML-DSA")
+			}
+
+			certBlock, _ := pem.Decode(issuerCertPEM)
+			if certBlock == nil {
+				log.Fatal("Failed to decode certificate PEM")
+			}
+			caCert, err := x509.ParseCertificate(certBlock.Bytes)
+			if err != nil {
+				log.Fatal("Failed to parse ML-DSA certificate:", err)
+			}
+
+			revocationListTemplate := &x509.RevocationList{
+				RevokedCertificates: revokedCerts,
+				Number:              randomNumber,
+				ThisUpdate:          issuanceTime,
+				NextUpdate:          nextUpdateTime,
+			}
+
+			crlBytes, err = x509.CreateRevocationList(rand.Reader, revocationListTemplate, caCert, caSK)
+			if err != nil {
+				log.Fatal("Failed to create ML-DSA CRL:", err)
+			}
+		} else if strings.ToUpper(*alg) == "GOST2012" {
 			keyBlock, _ := pem.Decode(issuerKeyPEM)
 			if keyBlock == nil {
 				log.Fatal("Failed to decode private key PEM")
@@ -23573,7 +21694,6 @@ Subcommands:
 				log.Fatal("Failed to parse GOST certificate:", err)
 			}
 
-			// Determinar OIDs com base na curva
 			pubKey := privKey.Public().(*gost3410.PublicKey)
 			var curveOID, sigOID asn1.ObjectIdentifier
 			var is512 bool
@@ -23607,13 +21727,11 @@ Subcommands:
 			}
 			_ = curveOID
 
-			// Montar o TBSCertList
 			rawIssuer, err := asn1.Marshal(caCert.Subject.ToRDNSequence())
 			if err != nil {
 				log.Fatal(err)
 			}
 
-			// Converter revokedCerts para a estrutura ASN.1 correta
 			type revokedCertASN struct {
 				SerialNumber   *big.Int
 				RevocationTime time.Time
@@ -23626,10 +21744,8 @@ Subcommands:
 				})
 			}
 
-			// --- Extensões do CRL ---
 			var extensions []pkix.Extension
 
-			// crlNumber (2.5.29.20) - obrigatório em CRL v2
 			crlNumberDER, err := asn1.Marshal(randomNumber)
 			if err != nil {
 				log.Fatal("Failed to marshal CRL number:", err)
@@ -23639,9 +21755,6 @@ Subcommands:
 				Value: crlNumberDER,
 			})
 
-			// authorityKeyIdentifier (2.5.29.35)
-			// Usa o SubjectKeyId do certificado da CA, se presente;
-			// caso contrário, calcula o SKI a partir da chave pública GOST.
 			var ski []byte
 			if len(caCert.SubjectKeyId) > 0 {
 				ski = caCert.SubjectKeyId
@@ -23675,20 +21788,19 @@ Subcommands:
 				RevokedCertificates []revokedCertASN `asn1:"optional"`
 				Extensions          []pkix.Extension `asn1:"optional,explicit,tag:0"`
 			}{
-				Version:             1, // v2 (PKIX off-by-one: 0=v1, 1=v2)
+				Version:             1,
 				Signature:           pkix.AlgorithmIdentifier{Algorithm: sigOID},
 				Issuer:              asn1.RawValue{FullBytes: rawIssuer},
 				ThisUpdate:          issuanceTime,
 				NextUpdate:          nextUpdateTime,
 				RevokedCertificates: revokedASN,
-				Extensions:          extensions, 
+				Extensions:          extensions,
 			}
 			tbsDER, err := asn1.Marshal(tbs)
 			if err != nil {
 				log.Fatal("Failed to marshal TBS:", err)
 			}
 
-			// Assinar o TBS
 			var hasher hash.Hash
 			if is512 {
 				hasher = gost34112012512.New()
@@ -23723,7 +21835,6 @@ Subcommands:
 				log.Fatal("Failed to marshal CRL:", err)
 			}
 		} else {
-			// Caminho não-GOST: manter o código original
 			issuerKey, issuerCert, err := parsePrivateKeyAndCert(issuerKeyPEM, issuerCertPEM)
 			if err != nil {
 				log.Fatal("Failed to parse private key and certificate:", err)
@@ -24165,8 +22276,50 @@ Subcommands:
 			fmt.Print(buf2.String())
 			os.Exit(0)
 		}
+		
+		// --- CAMINHO ML-DSA ---
+		// ML-DSA não é reconhecido por certinfo; tentar via x509 padrão.
+		if csrStd, err := x509.ParseCertificateRequest(certPemBlock.Bytes); err == nil {
+			if _, ok := csrStd.PublicKey.(*mldsa.PublicKey); ok {
+				*alg = "ML-DSA"
 
-		// Caminho não-GOST: usar certinfo como antes
+				if *pkey == "modulus" {
+					certaPublicKey := csrStd.PublicKey.(*mldsa.PublicKey)
+					fmt.Printf("Public=%X\n", certaPublicKey.Bytes())
+					os.Exit(0)
+				}
+
+				var buf2 bytes.Buffer
+				buf2.Grow(4096)
+
+				buf2.WriteString(fmt.Sprintf("CSR:\n"))
+				buf2.WriteString(fmt.Sprintf("%4sData:\n", ""))
+				buf2.WriteString(fmt.Sprintf("%8sSubject: %s\n", "", csrStd.Subject))
+				buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s\n", "", csrStd.EmailAddresses))
+
+				buf2.WriteString(fmt.Sprintf("%8sSubject\n            ", ""))
+				printName(csrStd.Subject.Names, &buf2)
+
+				certaPublicKey := csrStd.PublicKey.(*mldsa.PublicKey)
+				buf2.WriteString(fmt.Sprintf("%8sPub\n", ""))
+				splitz := SplitSubN(hex.EncodeToString(certaPublicKey.Bytes()), 2)
+				for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
+					buf2.WriteString(fmt.Sprintf("            %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
+				}
+
+				buf2.WriteString(fmt.Sprintf("%4sSignature Algorithm: %s\n", "", csrStd.SignatureAlgorithm.String()))
+				sigHex := hex.EncodeToString(csrStd.Signature)
+				splitSig := SplitSubN(sigHex, 2)
+				for _, chunk := range split(strings.Trim(fmt.Sprint(splitSig), "[]"), 54) {
+					buf2.WriteString(fmt.Sprintf("         %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
+				}
+
+				fmt.Print(buf2.String())
+				os.Exit(0)
+			}
+		}
+
+		// Caminho não-GOST / não-ML-DSA: usar certinfo como antes (sem verificação)
 		result, err := certinfo.CertificateRequestText(csrToStdlib(csr))
 		if err != nil {
 			log.Fatal(err)
@@ -24184,10 +22337,10 @@ Subcommands:
 				_, priv, err = ed25519.GenerateKey(rand.Reader)
 			} else if strings.ToUpper(*alg) == "EC" || strings.ToUpper(*alg) == "ECDSA" {
 				priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			} else if strings.ToUpper(*alg) == "SM2" {
-				priv, err = sm2.GenerateKey(rand.Reader)
 			} else if strings.ToUpper(*alg) == "RSA" {
 				priv, err = rsa.GenerateKey(rand.Reader, 2048)
+			} else if strings.ToUpper(*alg) == "ML-DSA" {
+				priv, err = mldsa.GenerateKey(mldsa.MLDSA65())
 			}
 			if err != nil {
 				log.Fatalf("Failed to generate private key: %v", err)
@@ -24235,13 +22388,23 @@ Subcommands:
 			template.IsCA = true
 			template.KeyUsage |= smx509.KeyUsageCertSign
 
-			derBytes, err := smx509.CreateCertificate(rand.Reader, &template, &template, publicKey(priv), priv)
+			var derBytes []byte
+			if strings.ToUpper(*alg) == "ML-DSA" {
+				derBytes, err = x509.CreateCertificate(rand.Reader, &template, &template, priv.(*mldsa.PrivateKey).PublicKey(), priv)
+			} else {
+				derBytes, err = smx509.CreateCertificate(rand.Reader, &template, &template, publicKey(priv), priv)
+			}
 			if err != nil {
 				log.Fatalf("Failed to create certificate: %v", err)
 			}
 
 			certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-			privBytes, err := smx509.MarshalPKCS8PrivateKey(priv)
+			var privBytes []byte
+			if strings.ToUpper(*alg) == "ML-DSA" {
+				privBytes, err = x509.MarshalPKCS8PrivateKey(priv)
+			} else {
+				privBytes, err = smx509.MarshalPKCS8PrivateKey(priv)
+			}
 			if err != nil {
 				log.Fatalf("Unable to marshal private key: %v", err)
 			}
@@ -24294,7 +22457,12 @@ Subcommands:
 			if err != nil {
 				log.Fatal(err)
 			}
-			cfg := tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13}
+			cfg := tls.Config{
+				Certificates: []tls.Certificate{cert},
+				ClientAuth:   tls.RequireAnyClientCert,
+				MinVersion:   tls.VersionTLS13,
+				MaxVersion:   tls.VersionTLS13,
+			}
 			cfg.Rand = rand.Reader
 
 			port := "8081"
@@ -24326,7 +22494,12 @@ Subcommands:
 			state := tlscon.ConnectionState()
 
 			for _, v := range state.PeerCertificates {
-				derBytes, err := smx509.MarshalPKIXPublicKey(v.PublicKey)
+				var derBytes []byte
+				if strings.ToUpper(*alg) == "ML-DSA" {
+					derBytes, err = x509.MarshalPKIXPublicKey(v.PublicKey)
+				} else {
+					derBytes, err = smx509.MarshalPKIXPublicKey(v.PublicKey)
+				}
 				if err != nil {
 					log.Fatal(err)
 				}
@@ -24361,7 +22534,12 @@ Subcommands:
 			if err != nil {
 				log.Fatal(err)
 			}
-			cfg := tls.Config{Certificates: []tls.Certificate{cert}, InsecureSkipVerify: true}
+			cfg := tls.Config{
+				Certificates:       []tls.Certificate{cert},
+				InsecureSkipVerify: true,
+				MinVersion:         tls.VersionTLS13,
+				MaxVersion:         tls.VersionTLS13,
+			}
 
 			ipport := "127.0.0.1:8081"
 			if *iport != "" {
@@ -27530,6 +25708,15 @@ func getAlgorithmName(oid string) string {
 	if oid == "1.3.6.1.4.1.44588.2.1" {
 		return "Ed521"
 	}
+	if oid == "2.16.840.1.101.3.4.3.17" {
+		return "ML-DSA-44"
+	}
+	if oid == "2.16.840.1.101.3.4.3.18" {
+		return "ML-DSA-65"
+	}
+	if oid == "2.16.840.1.101.3.4.3.19" {
+		return "ML-DSA-87"
+	}
 	if algo, ok := oidToAlgo[oid]; ok {
 		return algo
 	}
@@ -30564,63 +28751,67 @@ func readKeyFromPEM(fileName string, isPrivateKey bool) ([]byte, error) {
 	return block.Bytes, nil
 }
 
-func GenerateKyber(size int) ([]byte, []byte, error) {
+func GenerateMLKEM(size int) ([]byte, []byte, error) {
 	var seed []byte
 
 	if *seedStr != "" {
 		var err error
-		seed, err = hex.DecodeString(*seedStr)
+		seed, err = hex.DecodeString(*seedStr) // <-- CORREÇÃO: err é usado no if abaixo
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid seed format (expected hex): %v", err)
 		}
-		if len(seed) != 64 {
-			return nil, nil, fmt.Errorf("seed must be exactly 64 bytes (128 hex characters)")
+		if len(seed) != mlkem.SeedSize {
+			return nil, nil, fmt.Errorf("seed must be exactly %d bytes", mlkem.SeedSize)
 		}
 	} else {
-		seed = make([]byte, 64)
+		seed = make([]byte, mlkem.SeedSize)
 		if _, err := rand.Read(seed); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	var d *kyber.Kyber
 	switch size {
-	case 512:
-		d = kyber.NewKyber512()
 	case 768:
-		d = kyber.NewKyber768()
+		dk, err := mlkem.NewDecapsulationKey768(seed)
+		if err != nil {
+			return nil, nil, err
+		}
+		return dk.EncapsulationKey().Bytes(), dk.Bytes(), nil
 	case 1024:
-		d = kyber.NewKyber1024()
+		dk, err := mlkem.NewDecapsulationKey1024(seed)
+		if err != nil {
+			return nil, nil, err
+		}
+		return dk.EncapsulationKey().Bytes(), dk.Bytes(), nil
 	default:
-		return nil, nil, fmt.Errorf("invalid key size: %d. Valid sizes are: 512, 768 or 1024-bit.", size)
+		return nil, nil, fmt.Errorf("invalid key size: %d. Valid sizes are: 768 or 1024-bit.", size)
 	}
-
-	pk, sk := d.KeyGen(seed)
-	return pk, sk, nil
 }
 
 func WrapKey(pk []byte) error {
-	var k *kyber.Kyber
+	var ct []byte
+	var ss []byte
 
 	switch len(pk) {
-	case 800:
-		k = kyber.NewKyber512()
-	case 1184:
-		k = kyber.NewKyber768()
-	case 1568:
-		k = kyber.NewKyber1024()
+	case mlkem.EncapsulationKeySize768:
+		ek, err := mlkem.NewEncapsulationKey768(pk)
+		if err != nil {
+			return fmt.Errorf("invalid public key: %v", err)
+		}
+		ss, ct = ek.Encapsulate()
+	case mlkem.EncapsulationKeySize1024:
+		ek, err := mlkem.NewEncapsulationKey1024(pk)
+		if err != nil {
+			return fmt.Errorf("invalid public key: %v", err)
+		}
+		ss, ct = ek.Encapsulate()
 	default:
 		return fmt.Errorf("invalid public key size: %d", len(pk))
 	}
 
-	seed := make([]byte, 32)
-	rand.Read(seed)
-
-	ciphertext, ss := k.Encaps(pk, seed)
-
 	ciphertextBlock := &pem.Block{
 		Type:  "ML-KEM ENCAPSULATED KEY",
-		Bytes: ciphertext,
+		Bytes: ct,
 	}
 
 	var writer io.Writer
@@ -30635,8 +28826,7 @@ func WrapKey(pk []byte) error {
 		writer = file
 	}
 
-	err := pem.Encode(writer, ciphertextBlock)
-	if err != nil {
+	if err := pem.Encode(writer, ciphertextBlock); err != nil {
 		return fmt.Errorf("error encoding ciphertext to PEM: %v", err)
 	}
 
@@ -30649,156 +28839,99 @@ func UnwrapKey(sk []byte, cipherFile string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error reading wrapped key file: %v", err)
 	}
-
 	block, _ := pem.Decode(ciphertext)
 	if block == nil {
 		return nil, fmt.Errorf("failed to decode PEM block")
 	}
 
-	var k *kyber.Kyber
-
+	// O sk aqui é o seed de 64 bytes (dk.Bytes())
 	switch len(sk) {
-	case 1632:
-		k = kyber.NewKyber512()
-	case 2400:
-		k = kyber.NewKyber768()
-	case 3168:
-		k = kyber.NewKyber1024()
+	case mlkem.SeedSize: // 64
+		// Tenta 768 primeiro (mais comum). Se falhar, tenta 1024.
+		dk, err := mlkem.NewDecapsulationKey768(sk)
+		if err == nil {
+			return dk.Decapsulate(block.Bytes)
+		}
+		dk1024, err := mlkem.NewDecapsulationKey1024(sk)
+		if err == nil {
+			return dk1024.Decapsulate(block.Bytes)
+		}
+		return nil, fmt.Errorf("failed to create decapsulation key from seed")
 	default:
-		return nil, fmt.Errorf("invalid public key size: %d", len(sk))
-	}
-
-	unwrappedSecret := k.Decaps(sk, block.Bytes)
-
-	return unwrappedSecret, nil
-}
-
-const (
-	Dilithium2Size = 2048
-	Dilithium3Size = 3072
-	Dilithium5Size = 4096
-)
-
-func GetDilithium(size int) *dilithium.Dilithium {
-	switch size {
-	case Dilithium2Size:
-		return dilithium.NewDilithium2()
-	case Dilithium3Size:
-		return dilithium.NewDilithium3()
-	case Dilithium5Size:
-		return dilithium.NewDilithium5()
-	default:
-		return nil
+		return nil, fmt.Errorf("invalid private key seed size: %d (expected %d)", len(sk), mlkem.SeedSize)
 	}
 }
 
-func GenerateDilithium(length int) ([]byte, []byte, error) {
-	var seed []byte
+func GenerateMLDSA(length int) ([]byte, []byte, error) {
+	var params mldsa.Parameters
+	switch length {
+	case 2048:
+		params = mldsa.MLDSA44()
+	case 3072:
+		params = mldsa.MLDSA65()
+	case 4096:
+		params = mldsa.MLDSA87()
+	default:
+		return nil, nil, fmt.Errorf("invalid key size: %d. Valid sizes are: 2048, 3072 or 4096-bit.", length)
+	}
+
+	var sk *mldsa.PrivateKey
+	var err error
 
 	if *seedStr != "" {
-		var err error
-		seed, err = hex.DecodeString(*seedStr)
+		seed, err := hex.DecodeString(*seedStr)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid seed format (expected hex): %v", err)
 		}
-		if len(seed) != 32 {
-			return nil, nil, fmt.Errorf("seed must be exactly 32 bytes (64 hex characters)")
+		if len(seed) != mldsa.PrivateKeySize {
+			return nil, nil, fmt.Errorf("seed must be exactly %d bytes (%d hex characters)", mldsa.PrivateKeySize, mldsa.PrivateKeySize*2)
+		}
+		sk, err = mldsa.NewPrivateKey(params, seed)
+		if err != nil {
+			return nil, nil, err
 		}
 	} else {
-		seed = make([]byte, 32)
-		if _, err := rand.Read(seed); err != nil {
+		sk, err = mldsa.GenerateKey(params)
+		if err != nil {
 			return nil, nil, err
 		}
 	}
 
-	d := GetDilithium(length)
-	if d == nil {
-		return nil, nil, fmt.Errorf("invalid key size: %d. Valid sizes are: 2048, 3072 or 4096-bit.", length)
-	}
-	pk, sk := d.KeyGen(seed)
-
-	return pk, sk, nil
-}
-
-func Sign(sk []byte, msgInput io.Reader) ([]byte, error) {
-	msg, err := ioutil.ReadAll(msgInput)
+	skBytes, err := x509.MarshalPKCS8PrivateKey(sk)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var d *dilithium.Dilithium
-	switch len(sk) {
-	case 2528:
-		d = dilithium.NewDilithium2()
-	case 4000:
-		d = dilithium.NewDilithium3()
-	case 4864:
-		d = dilithium.NewDilithium5()
-	default:
-		return nil, fmt.Errorf("invalid secret key size: %d", len(sk))
-	}
-
-	signature := d.Sign(sk, msg)
-
-	return signature, nil
-}
-
-func Verify(pk []byte, signatureFile string, msg []byte) error {
-	signatureBytes, err := ioutil.ReadFile(signatureFile)
+	pkBytes, err := x509.MarshalPKIXPublicKey(sk.PublicKey())
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	block, _ := pem.Decode(signatureBytes)
-	if block == nil {
-		return fmt.Errorf("failed to decode PEM block")
-	}
-
-	if block.Type != "ML-DSA SIGNATURE" {
-		return fmt.Errorf("unexpected PEM block type: %s", block.Type)
-	}
-
-	signature := block.Bytes
-
-	var d *dilithium.Dilithium
-	switch len(pk) {
-	case 1312:
-		d = dilithium.NewDilithium2()
-	case 1952:
-		d = dilithium.NewDilithium3()
-	case 2592:
-		d = dilithium.NewDilithium5()
-	default:
-		return fmt.Errorf("invalid public key size: %d", len(pk))
-	}
-
-	verified := d.Verify(pk, msg, signature)
-	if !verified {
-		return fmt.Errorf("verification failed")
-	}
-
-	return nil
+	return pkBytes, skBytes, nil
 }
 
-func VerifyBytes(pk []byte, signature []byte, msg []byte) error {
-	var d *dilithium.Dilithium
-	switch len(pk) {
-	case 1312:
-		d = dilithium.NewDilithium2()
-	case 1952:
-		d = dilithium.NewDilithium3()
-	case 2592:
-		d = dilithium.NewDilithium5()
-	default:
-		return fmt.Errorf("invalid public key size: %d", len(pk))
+func SignMLDSA(skBytes []byte, msg []byte) ([]byte, error) {
+	key, err := x509.ParsePKCS8PrivateKey(skBytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ML-DSA private key: %v", err)
 	}
-
-	verified := d.Verify(pk, msg, signature)
-	if !verified {
-		return fmt.Errorf("verification failed")
+	sk, ok := key.(*mldsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("key is not an ML-DSA private key")
 	}
+	return sk.Sign(nil, msg, nil)
+}
 
-	return nil
+func VerifyMLDSA(pkBytes []byte, signature []byte, msg []byte) error {
+	key, err := x509.ParsePKIXPublicKey(pkBytes)
+	if err != nil {
+		return fmt.Errorf("failed to parse ML-DSA public key: %v", err)
+	}
+	pk, ok := key.(*mldsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("key is not an ML-DSA public key")
+	}
+	return mldsa.Verify(pk, msg, signature, nil)
 }
 
 func SaveSignatureToPEM(signature []byte, filename string) error {
@@ -31304,757 +29437,6 @@ func deserializeFromASN1SK_FO(serialized []byte) (*bls12381.G1, []byte, []byte, 
 	return U, cipher.V, cipher.W, nil
 }
 
-type Certificate struct {
-	SerialNumber   *big.Int  `asn1:"explicit,tag:0"`
-	Subject        pkix.Name `asn1:"explicit,tag:1"`
-	Issuer         pkix.Name `asn1:"explicit,tag:2"`
-	NotBefore      time.Time `asn1:"explicit,tag:3"`
-	NotAfter       time.Time `asn1:"explicit,tag:4"`
-	PublicKey      []byte    `asn1:"explicit,tag:5"`
-	SubjectKeyID   []byte    `asn1:"explicit,tag:6"`
-	AuthorityKeyID []byte    `asn1:"explicit,tag:7"`
-	SubjectEmail   string    `asn1:"explicit,tag:8"`
-	IsCA           bool      `asn1:"explicit,tag:9"`
-	Signature      []byte    `asn1:"explicit,tag:10"`
-}
-
-type CA struct {
-	PrivateKey  []byte
-	Certificate Certificate
-}
-
-func (ca *CA) IssueCertificate(subject pkix.Name, email string, publicKey, privateKey []byte, isCA bool, validityDays string) (*Certificate, error) {
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 160)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		log.Fatalf("Failed to generate serial number: %v", err)
-	}
-
-	hash := sha3.Sum256(publicKey)
-	subjectKeyID := hash[:20]
-
-	caHash := sha3.Sum256(ca.Certificate.PublicKey)
-	authorityKeyID := caHash[:20]
-
-	validity, err := strconv.Atoi(validityDays)
-	if err != nil {
-		log.Fatalf("Invalid validity: %v", err)
-	}
-	notAfter := time.Now().Add(time.Duration(validity) * 24 * time.Hour)
-
-	cert := &Certificate{
-		SerialNumber:   serialNumber,
-		Subject:        subject,
-		SubjectEmail:   email,
-		Issuer:         subject,
-		NotBefore:      time.Now(),
-		NotAfter:       notAfter,
-		PublicKey:      publicKey,
-		SubjectKeyID:   subjectKeyID,
-		AuthorityKeyID: authorityKeyID,
-		IsCA:           isCA,
-	}
-
-	if !isCA {
-		cert.Issuer = ca.Certificate.Subject
-	}
-
-	if *isca {
-		cert.IsCA = true
-	}
-
-	TBS := struct {
-		SerialNumber   *big.Int  `asn1:"explicit,tag:0"`
-		Subject        pkix.Name `asn1:"explicit,tag:1"`
-		Issuer         pkix.Name `asn1:"explicit,tag:2"`
-		NotBefore      time.Time `asn1:"explicit,tag:3"`
-		NotAfter       time.Time `asn1:"explicit,tag:4"`
-		PublicKey      []byte    `asn1:"explicit,tag:5"`
-		SubjectKeyID   []byte    `asn1:"explicit,tag:6"`
-		AuthorityKeyID []byte    `asn1:"explicit,tag:7"`
-		SubjectEmail   string    `asn1:"explicit,tag:8"`
-		IsCA           bool      `asn1:"explicit,tag:9"`
-	}{
-		SerialNumber:   cert.SerialNumber,
-		Subject:        cert.Subject,
-		Issuer:         cert.Issuer,
-		NotBefore:      cert.NotBefore,
-		NotAfter:       cert.NotAfter,
-		PublicKey:      publicKey,
-		SubjectKeyID:   subjectKeyID,
-		AuthorityKeyID: authorityKeyID,
-		SubjectEmail:   email,
-		IsCA:           cert.IsCA,
-	}
-
-	certData, err := asn1.Marshal(TBS)
-	if err != nil {
-		return nil, fmt.Errorf("error serializing the data for signing: %v", err)
-	}
-
-	var signature []byte
-
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		signature, err = Sign(privateKey, bytes.NewReader(certData))
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with ML-DSA: %v", err)
-		}
-	case "SLH-DSA":
-		signature, err = SignSLH(privateKey, bytes.NewReader(certData))
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with SLH-DSA: %v", err)
-		}
-	case "BN256I":
-		skBigInt := new(big.Int).SetBytes(privateKey)
-		hash := bn256.HashG1(certData, []byte(*salt))
-		signatureBN := hash.ScalarMult(hash, skBigInt)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with BN256: %v", err)
-		}
-		signature = signatureBN.Marshal()
-	case "BLS12381I":
-		var privKey bls.PrivateKey[bls.G2]
-		privKey.UnmarshalBinary(privateKey)
-		signature = bls.Sign(&privKey, certData)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with BLS12381: %v", err)
-		}
-	case "LMS":
-		signature, err = signLMS(certData, privateKey)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with LMS: %v", err)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-
-	cert.Signature = signature
-
-	return cert, nil
-}
-
-func SaveCertificateToPEM(cert *Certificate, filename string) error {
-	certData, err := asn1.Marshal(*cert)
-	if err != nil {
-		return fmt.Errorf("error serializing the certificate: %v", err)
-	}
-
-	certBlock := &pem.Block{
-		Type:  strings.ToUpper(*alg) + " CERTIFICATE",
-		Bytes: certData,
-	}
-
-	if filename == "stdout" {
-		err := pem.Encode(os.Stdout, certBlock)
-		if err != nil {
-			return fmt.Errorf("error printing the certificate to stdout: %v", err)
-		}
-	} else {
-		file, err := os.Create(filename)
-		if err != nil {
-			return fmt.Errorf("error creating the file: %v", err)
-		}
-		defer file.Close()
-
-		err = pem.Encode(file, certBlock)
-		if err != nil {
-			return fmt.Errorf("error writing the certificate to the file: %v", err)
-		}
-	}
-
-	return nil
-}
-
-func NewCA(privateKey, publicKey []byte, validityDays string) *CA {
-	validity, err := strconv.Atoi(validityDays)
-	if err != nil {
-		log.Fatalf("Invalid validity: %v", err)
-	}
-	notAfter := time.Now().Add(time.Duration(validity) * 24 * time.Hour)
-	return &CA{
-		PrivateKey: privateKey,
-		Certificate: Certificate{
-			SerialNumber: big.NewInt(1),
-			Subject:      pkix.Name{},
-			Issuer:       pkix.Name{},
-			NotBefore:    time.Now(),
-			NotAfter:     notAfter,
-			PublicKey:    publicKey,
-		},
-	}
-}
-
-func VerifyCertificate(cert *Certificate, publicKey []byte) error {
-	TBS := struct {
-		SerialNumber   *big.Int  `asn1:"explicit,tag:0"`
-		Subject        pkix.Name `asn1:"explicit,tag:1"`
-		Issuer         pkix.Name `asn1:"explicit,tag:2"`
-		NotBefore      time.Time `asn1:"explicit,tag:3"`
-		NotAfter       time.Time `asn1:"explicit,tag:4"`
-		PublicKey      []byte    `asn1:"explicit,tag:5"`
-		SubjectKeyID   []byte    `asn1:"explicit,tag:6"`
-		AuthorityKeyID []byte    `asn1:"explicit,tag:7"`
-		SubjectEmail   string    `asn1:"explicit,tag:8"`
-		IsCA           bool      `asn1:"explicit,tag:9"`
-	}{
-		SerialNumber:   cert.SerialNumber,
-		Subject:        cert.Subject,
-		Issuer:         cert.Issuer,
-		NotBefore:      cert.NotBefore,
-		NotAfter:       cert.NotAfter,
-		PublicKey:      cert.PublicKey,
-		SubjectKeyID:   cert.SubjectKeyID,
-		AuthorityKeyID: cert.AuthorityKeyID,
-		SubjectEmail:   cert.SubjectEmail,
-		IsCA:           cert.IsCA,
-	}
-
-	certData, err := asn1.Marshal(TBS)
-	if err != nil {
-		return fmt.Errorf("error serializing the certificate data: %v", err)
-	}
-
-	signature := cert.Signature
-
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		return VerifyBytes(publicKey, signature, certData)
-	case "SLH-DSA":
-		return VerifySLH(publicKey, signature, certData)
-	case "BN256I":
-		return VerifyBN(publicKey, signature, certData, []byte(*salt))
-	case "BLS12381I":
-		return VerifyBLS(publicKey, signature, certData)
-	case "LMS":
-		err := verifyLMS(publicKey, cert.Signature, certData)
-		if err != nil {
-			return fmt.Errorf("LMS verification failed: %v", err)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-}
-
-func ReadCertificateFromPEM(filename string) (*Certificate, error) {
-	certBytes, err := ioutil.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-
-	block, _ := pem.Decode(certBytes)
-	if block == nil {
-		return nil, errors.New("failed to decode PEM block")
-	}
-
-	if block.Type != strings.ToUpper(*alg)+" CERTIFICATE" {
-		return nil, errors.New("unexpected PEM block type")
-	}
-
-	var cert Certificate
-	_, err = asn1.Unmarshal(block.Bytes, &cert)
-	if err != nil {
-		return nil, fmt.Errorf("error deserializing the certificate (ASN.1): %v", err)
-	}
-
-	return &cert, nil
-}
-
-func (cert *Certificate) IsValid() bool {
-	now := time.Now()
-	return now.After(cert.NotBefore) && now.Before(cert.NotAfter)
-}
-
-func PrintInfo(certOrCsr interface{}) {
-	switch v := certOrCsr.(type) {
-	case *Certificate:
-		PrintCertificateInfo(v)
-	case *CSR:
-		PrintCSRInfo(v)
-	default:
-		fmt.Println("Unknown type!")
-	}
-}
-
-func PrintCertificateInfo(cert *Certificate) {
-	fmt.Printf("Certificate:\n")
-	fmt.Printf("    Data:\n")
-	fmt.Printf("        Serial Number: %s (0x%x)\n", cert.SerialNumber.String(), cert.SerialNumber)
-	fmt.Printf("        Issuer: %s\n", cert.Issuer)
-	fmt.Printf("        Authority Key ID: %x\n", cert.AuthorityKeyID)
-	fmt.Printf("        Validity\n")
-	fmt.Printf("            Not Before: %s\n", cert.NotBefore.Format(time.RFC3339))
-	fmt.Printf("            Not After : %s\n", cert.NotAfter.Format(time.RFC3339))
-	fmt.Printf("        Subject: %s\n", cert.Subject)
-	fmt.Printf("        Subject Key ID:   %x\n", cert.SubjectKeyID)
-	fmt.Printf("        Subject Email:    %s\n", cert.SubjectEmail)
-	if cert.IsCA == true {
-		fmt.Printf("        IsCA:             %v\n", cert.IsCA)
-	}
-	fmt.Printf("    Signature Algorithm: %s\n", strings.ToUpper(*alg))
-	fmt.Printf("    Public Key:\n")
-	if strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "ML-DSA" {
-		splitz := SplitSubN(hex.EncodeToString(cert.PublicKey[:64]), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	} else {
-		splitz := SplitSubN(hex.EncodeToString(cert.PublicKey), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	}
-	if strings.ToUpper(*alg) == "ML-DSA" {
-		fmt.Println("        [...]")
-	}
-	fmt.Printf("    Signature:\n")
-	if strings.ToUpper(*alg) == "BLS12381I" {
-		splitz := SplitSubN(hex.EncodeToString(cert.Signature), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	} else {
-		splitz := SplitSubN(hex.EncodeToString(cert.Signature[:64]), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	}
-	if strings.ToUpper(*alg) == "ML-DSA" || strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "LMS" {
-		fmt.Println("        [...]")
-	}
-
-	fmt.Printf("IsValid: %t\n", cert.IsValid())
-}
-
-func PrintCSRInfo(csr *CSR) {
-	fmt.Printf("CSR:\n")
-	fmt.Printf("    Data:\n")
-	fmt.Printf("        Subject: %s\n", csr.Subject)
-	fmt.Printf("        Email:   %s\n", csr.Email)
-	fmt.Printf("    Algorithm: %s\n", strings.ToUpper(*alg))
-	fmt.Printf("    Public Key:\n")
-	if strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "ML-DSA" {
-		splitz := SplitSubN(hex.EncodeToString(csr.PublicKey[:64]), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	} else {
-		splitz := SplitSubN(hex.EncodeToString(csr.PublicKey), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	}
-	if strings.ToUpper(*alg) == "ML-DSA" {
-		fmt.Println("        [...]")
-	}
-	fmt.Printf("    Signature:\n")
-	if strings.ToUpper(*alg) == "BLS12381I" {
-		splitz := SplitSubN(hex.EncodeToString(csr.Signature), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	} else {
-		splitz := SplitSubN(hex.EncodeToString(csr.Signature[:64]), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	}
-	if strings.ToUpper(*alg) == "ML-DSA" || strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "LMS" {
-		fmt.Println("        [...]")
-	}
-}
-
-type CSR struct {
-	Subject   pkix.Name `asn1:"explicit,tag:0"`
-	PublicKey []byte    `asn1:"explicit,tag:1"`
-	Email     string    `asn1:"explicit,tag:2"`
-	Signature []byte    `asn1:"explicit,tag:3"`
-}
-
-func CreateCSR(subject pkix.Name, email string, publicKey, privateKey []byte) (*CSR, error) {
-	csr := &CSR{
-		Subject:   subject,
-		PublicKey: publicKey,
-		Email:     email,
-	}
-
-	TBS := struct {
-		Subject   pkix.Name `asn1:"explicit,tag:0"`
-		PublicKey []byte    `asn1:"explicit,tag:1"`
-		Email     string    `asn1:"explicit,tag:2"`
-	}{
-		Subject:   csr.Subject,
-		PublicKey: csr.PublicKey,
-		Email:     csr.Email,
-	}
-
-	certData, err := asn1.Marshal(TBS)
-	if err != nil {
-		return nil, fmt.Errorf("error serializing CSR data: %v", err)
-	}
-
-	var signature []byte
-
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		signature, err = Sign(privateKey, bytes.NewReader(certData))
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with ML-DSA: %v", err)
-		}
-	case "SLH-DSA":
-		signature, err = SignSLH(privateKey, bytes.NewReader(certData))
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with SLH-DSA: %v", err)
-		}
-	case "BN256I":
-		skBigInt := new(big.Int).SetBytes(privateKey)
-		hash := bn256.HashG1(certData, []byte(*salt))
-		signatureBN := hash.ScalarMult(hash, skBigInt)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with BN256: %v", err)
-		}
-		signature = signatureBN.Marshal()
-	case "BLS12381I":
-		var privKey bls.PrivateKey[bls.G2]
-		privKey.UnmarshalBinary(privateKey)
-		signature = bls.Sign(&privKey, certData)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign with BLS12381: %v", err)
-		}
-	case "LMS":
-		signature, err = signLMS(certData, privateKey)
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign CSR with LMS: %v", err)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-
-	csr.Signature = signature
-
-	return csr, nil
-}
-
-func SignCSR(csr *CSR, ca *CA, privateKey []byte, validityDays string) (*Certificate, error) {
-	if !ca.Certificate.IsCA {
-		return nil, fmt.Errorf("the CA certificate is not a valid CA, cannot sign CSR")
-	}
-	err := VerifyCSR(csr)
-	if err != nil {
-		return nil, fmt.Errorf("CSR verification failed: %v", err)
-	}
-	signedCert, err := ca.IssueCertificate(csr.Subject, csr.Email, csr.PublicKey, privateKey, false, validityDays)
-	if err != nil {
-		return nil, fmt.Errorf("failed to issue certificate: %v", err)
-	}
-
-	return signedCert, nil
-}
-
-func VerifyCSR(csr *CSR) error {
-	TBS := struct {
-		Subject   pkix.Name `asn1:"explicit,tag:0"`
-		PublicKey []byte    `asn1:"explicit,tag:1"`
-		Email     string    `asn1:"explicit,tag:2"`
-	}{
-		Subject:   csr.Subject,
-		PublicKey: csr.PublicKey,
-		Email:     csr.Email,
-	}
-
-	certData, err := asn1.Marshal(TBS)
-	if err != nil {
-		return fmt.Errorf("error serializing the certificate data (ASN.1): %v", err)
-	}
-
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		return VerifyBytes(csr.PublicKey, csr.Signature, certData)
-	case "SLH-DSA":
-		return VerifySLH(csr.PublicKey, csr.Signature, certData)
-	case "BN256I":
-		return VerifyBN(csr.PublicKey, csr.Signature, certData, []byte(*salt))
-	case "BLS12381I":
-		return VerifyBLS(csr.PublicKey, csr.Signature, certData)
-	case "LMS":
-		err := verifyLMS(csr.PublicKey, csr.Signature, certData)
-		if err != nil {
-			return fmt.Errorf("CSR LMS verification failed: %v", err)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-}
-
-func VerifyBN(publicKey []byte, signature []byte, certData []byte, salt []byte) error {
-	var pubKey bn256.G2
-	_, err := pubKey.Unmarshal(publicKey)
-	if err != nil {
-		return fmt.Errorf("error deserializing public key: %v", err)
-	}
-
-	var sig bn256.G1
-	sig.Unmarshal(signature)
-
-	h := bn256.HashG1(certData, salt)
-	rhs := bn256.Pair(h, &pubKey)
-	lhs := bn256.Pair(&sig, new(bn256.G2).ScalarBaseMult(big.NewInt(1)))
-
-	rhsBytes := rhs.Marshal()
-	lhsBytes := lhs.Marshal()
-
-	if len(rhsBytes) != len(lhsBytes) {
-		return fmt.Errorf("signature verification failed")
-	}
-
-	if subtle.ConstantTimeCompare(rhsBytes, lhsBytes) == 1 {
-		return nil
-	} else {
-		return fmt.Errorf("signature verification failed")
-	}
-}
-
-func VerifyBLS(publicKey []byte, signature []byte, certData []byte) error {
-	var pubKey bls.PublicKey[bls.G2]
-	err := pubKey.UnmarshalBinary(publicKey)
-	if err != nil {
-		return fmt.Errorf("error unmarshaling public key: %v", err)
-	}
-
-	valid := bls.Verify(&pubKey, certData, signature)
-	if valid {
-		return nil
-	} else {
-		return fmt.Errorf("signature verification failed")
-	}
-}
-
-func SaveCSRToPEM(csr *CSR, filename string) error {
-	csrData, err := asn1.Marshal(*csr)
-	if err != nil {
-		return fmt.Errorf("error serializing CSR to DER (ASN.1): %v", err)
-	}
-
-	csrBlock := &pem.Block{
-		Type:  strings.ToUpper(*alg) + "CERTIFICATE REQUEST",
-		Bytes: csrData,
-	}
-
-	file, err := os.Create(filename)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	return pem.Encode(file, csrBlock)
-}
-
-func ReadCSRFromPEM(filename string) (*CSR, error) {
-	csrBytes, err := ioutil.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-
-	block, _ := pem.Decode(csrBytes)
-	if block == nil {
-		return nil, errors.New("failed to decode PEM block")
-	}
-
-	if block.Type != strings.ToUpper(*alg)+"CERTIFICATE REQUEST" {
-		return nil, errors.New("unexpected PEM block type")
-	}
-
-	var csr CSR
-	_, err = asn1.Unmarshal(block.Bytes, &csr)
-	if err != nil {
-		return nil, fmt.Errorf("error deserializing CSR from ASN.1: %v", err)
-	}
-
-	return &csr, nil
-}
-
-type CRL struct {
-	Issuer              pkix.Name            `asn1:"explicit,tag:0"`
-	NotBefore           time.Time            `asn1:"explicit,tag:1"`
-	NotAfter            time.Time            `asn1:"explicit,tag:2"`
-	RawData             []byte               `asn1:"explicit,tag:3"`
-	SerialNumber        *big.Int             `asn1:"explicit,tag:4"`
-	AuthorityKeyID      []byte               `asn1:"explicit,tag:5"`
-	RevokedCertificates []RevokedCertificate `asn1:"explicit,tag:6"`
-	Signature           []byte               `asn1:"explicit,tag:7"`
-}
-
-type RevokedCertificate struct {
-	SerialNumber   *big.Int  `asn1:"explicit,tag:0"`
-	RevocationTime time.Time `asn1:"explicit,tag:1"`
-}
-
-func NewCRL(ca *CA, oldCRLFile string, validityDays string) (*CRL, error) {
-	var revokedCertificates []RevokedCertificate
-
-	validity, err := strconv.Atoi(validityDays)
-	if err != nil {
-		log.Fatalf("Invalid validity: %v", err)
-	}
-	notAfter := time.Now().Add(time.Duration(validity) * 24 * time.Hour)
-
-	if oldCRLFile != "" {
-		oldCRL, err := ReadCRLFromPEM(oldCRLFile)
-		if err != nil {
-			return nil, fmt.Errorf("error reading the old CRL: %v", err)
-		}
-		revokedCertificates = oldCRL.RevokedCertificates
-	}
-
-	newCRL := &CRL{
-		RevokedCertificates: revokedCertificates,
-		Issuer:              ca.Certificate.Subject,
-		NotBefore:           time.Now(),
-		NotAfter:            notAfter,
-		SerialNumber:        big.NewInt(1),
-		AuthorityKeyID:      ca.Certificate.AuthorityKeyID,
-	}
-
-	return newCRL, nil
-}
-
-func (crl *CRL) RevokeCertificate(serialNumber *big.Int) {
-	crl.RevokedCertificates = append(crl.RevokedCertificates, RevokedCertificate{
-		SerialNumber:   serialNumber,
-		RevocationTime: time.Now(),
-	})
-}
-
-func (crl *CRL) Sign(ca *CA, cert *Certificate) error {
-	crl.AuthorityKeyID = cert.AuthorityKeyID
-
-	crl.Issuer = cert.Issuer
-
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 80)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		return fmt.Errorf("error generating the serial number for the CRL: %v", err)
-	}
-	crl.SerialNumber = serialNumber
-
-	TBS := struct {
-		Issuer              pkix.Name            `asn1:"explicit,tag:0"`
-		NotBefore           time.Time            `asn1:"explicit,tag:1"`
-		NotAfter            time.Time            `asn1:"explicit,tag:2"`
-		SerialNumber        *big.Int             `asn1:"explicit,tag:3"`
-		AuthorityKeyID      []byte               `asn1:"explicit,tag:4"`
-		RevokedCertificates []RevokedCertificate `asn1:"explicit,tag:5"`
-	}{
-		Issuer:              crl.Issuer,
-		NotBefore:           crl.NotBefore,
-		NotAfter:            crl.NotAfter,
-		SerialNumber:        crl.SerialNumber,
-		AuthorityKeyID:      crl.AuthorityKeyID,
-		RevokedCertificates: crl.RevokedCertificates,
-	}
-
-	crlData, err := asn1.Marshal(TBS)
-	if err != nil {
-		return fmt.Errorf("error serializing CRL data: %v", err)
-	}
-
-	var signature []byte
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		signature, err = Sign(ca.PrivateKey, bytes.NewReader(crlData))
-		if err != nil {
-			return fmt.Errorf("failed to sign with ML-DSA: %v", err)
-		}
-	case "SLH-DSA":
-		signature, err = SignSLH(ca.PrivateKey, bytes.NewReader(crlData))
-		if err != nil {
-			return fmt.Errorf("failed to sign with SLH-DSA: %v", err)
-		}
-	case "BN256I":
-		skBigInt := new(big.Int).SetBytes(ca.PrivateKey)
-		hash := bn256.HashG1(crlData, []byte(*salt))
-		signatureBN := hash.ScalarMult(hash, skBigInt)
-		if err != nil {
-			return fmt.Errorf("failed to sign with BN256: %v", err)
-		}
-		signature = signatureBN.Marshal()
-	case "BLS12381I":
-		var privKey bls.PrivateKey[bls.G2]
-		privKey.UnmarshalBinary(ca.PrivateKey)
-		signature = bls.Sign(&privKey, crlData)
-		if err != nil {
-			return fmt.Errorf("failed to sign with BLS12381: %v", err)
-		}
-	case "LMS":
-		signature, err = signLMS(crlData, ca.PrivateKey)
-		if err != nil {
-			return fmt.Errorf("failed to sign CSR with LMS: %v", err)
-		}
-	default:
-		return fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-
-	crl.Signature = signature
-	crl.RawData = crlData
-
-	return nil
-}
-
-func SaveCRLToPEM(crl *CRL, filename string) error {
-	crlData, err := asn1.Marshal(*crl)
-	if err != nil {
-		return fmt.Errorf("error serializing CRL: %v", err)
-	}
-
-	crlBlock := &pem.Block{
-		Type:  strings.ToUpper(*alg) + " CRL",
-		Bytes: crlData,
-	}
-
-	file, err := os.Create(filename)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	return pem.Encode(file, crlBlock)
-}
-
-func ReadCRLFromPEM(filename string) (*CRL, error) {
-	crlBytes, err := ioutil.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-
-	block, _ := pem.Decode(crlBytes)
-	if block == nil {
-		return nil, errors.New("failed to decode PEM block")
-	}
-
-	if block.Type != strings.ToUpper(*alg)+" CRL" {
-		return nil, errors.New("unexpected PEM block type")
-	}
-
-	var crl CRL
-	_, err = asn1.Unmarshal(block.Bytes, &crl)
-	if err != nil {
-		return nil, fmt.Errorf("error deserializing CRL: %v", err)
-	}
-
-	return &crl, nil
-}
-
-func (crl *CRL) IsRevoked(serialNumber *big.Int) bool {
-	for _, revoked := range crl.RevokedCertificates {
-		if revoked.SerialNumber.Cmp(serialNumber) == 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func readRevokedSerials(filename string) ([]*big.Int, error) {
 	var serials []*big.Int
 
@@ -32076,69 +29458,6 @@ func readRevokedSerials(filename string) ([]*big.Int, error) {
 	}
 
 	return serials, nil
-}
-
-func CheckCRL(crl *CRL, publicKey []byte) error {
-	switch strings.ToUpper(*alg) {
-	case "ML-DSA":
-		if err := VerifyBytes(publicKey, crl.Signature, crl.RawData); err != nil {
-			return fmt.Errorf("CRL signature verification failed using ML-DSA: %v", err)
-		}
-	case "SLH-DSA":
-		if err := VerifySLH(publicKey, crl.Signature, crl.RawData); err != nil {
-			return fmt.Errorf("CRL signature verification failed using SLH-DSA: %v", err)
-		}
-	case "BN256I":
-		if err := VerifyBN(publicKey, crl.Signature, crl.RawData, []byte(*salt)); err != nil {
-			return fmt.Errorf("CRL signature verification failed using BN256: %v", err)
-		}
-	case "BLS12381I":
-		if err := VerifyBLS(publicKey, crl.Signature, crl.RawData); err != nil {
-			return fmt.Errorf("CRL signature verification failed using BLS12381: %v", err)
-		}
-	case "LMS":
-		err := verifyLMS(publicKey, crl.Signature, crl.RawData)
-		if err != nil {
-			return fmt.Errorf("LMS verification failed: %v", err)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported algorithm: %s", *alg)
-	}
-	return nil
-}
-
-func PrintCRLInfo(crl *CRL) {
-	fmt.Printf("CRL:\n")
-	fmt.Printf("    Data:\n")
-	fmt.Printf("        Number             : %s (%X)\n", crl.SerialNumber.String(), crl.SerialNumber)
-	fmt.Printf("        Last Update        : %s\n", crl.NotBefore.Format(time.RFC3339))
-	fmt.Printf("        Next Update        : %s\n", crl.NotAfter.Format(time.RFC3339))
-	fmt.Printf("        Issuer\n")
-	fmt.Printf("            %s\n", crl.Issuer)
-	fmt.Printf("        Authority Key ID   : %x\n", crl.AuthorityKeyID)
-	fmt.Printf("    Signature Algorithm: %s\n", strings.ToUpper(*alg))
-	fmt.Printf("    Signature:\n")
-	if strings.ToUpper(*alg) == "BLS12381I" {
-		splitz := SplitSubN(hex.EncodeToString(crl.Signature), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	} else {
-		splitz := SplitSubN(hex.EncodeToString(crl.Signature[:64]), 2)
-		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-			fmt.Printf("        %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-		}
-	}
-	if strings.ToUpper(*alg) == "ML-DSA" || strings.ToUpper(*alg) == "SLH-DSA" || strings.ToUpper(*alg) == "LMS" {
-		fmt.Println("        [...]")
-	}
-
-	fmt.Printf("    Revoked Certificates:\n")
-	for _, revoked := range crl.RevokedCertificates {
-		fmt.Printf("    - Serial Number: %x\n", revoked.SerialNumber)
-		fmt.Printf("      Revocation Time: %s\n", revoked.RevocationTime.Format(time.RFC3339))
-	}
 }
 
 func ChangePrivateKeyPassword(keyFile, oldPassword, newPassword string) error {
@@ -34296,85 +31615,6 @@ func (m *KeysPaths) Set(value string) error {
 	return nil
 }
 
-type CiphertextPHP struct {
-	C1 *big.Int
-	C2 *big.Int
-}
-
-type Signature struct {
-	R *big.Int
-	S *big.Int
-}
-
-type PublicKeyASN1 struct {
-	P *big.Int
-	G *big.Int
-	Y *big.Int
-}
-
-type PrivateKeyASN1 struct {
-	P *big.Int
-	G *big.Int
-	X *big.Int
-}
-
-func encodePublicKeyASN1(pub *elgamalphp.PublicKey) ([]byte, error) {
-	return asn1.Marshal(PublicKeyASN1{P: pub.P, G: pub.G, Y: pub.Y})
-}
-
-func decodePublicKeyASN1(data []byte) (*elgamalphp.PublicKey, error) {
-	var pubASN1 PublicKeyASN1
-	_, err := asn1.Unmarshal(data, &pubASN1)
-	if err != nil {
-		return nil, err
-	}
-	return &elgamalphp.PublicKey{P: pubASN1.P, G: pubASN1.G, Y: pubASN1.Y}, nil
-}
-
-func encodePrivateKeyASN1(priv *elgamalphp.PrivateKey) ([]byte, error) {
-	return asn1.Marshal(PrivateKeyASN1{P: priv.P, G: priv.G, X: priv.X})
-}
-
-func decodePrivateKeyASN1(data []byte) (*elgamalphp.PrivateKey, error) {
-	var privASN1 PrivateKeyASN1
-	_, err := asn1.Unmarshal(data, &privASN1)
-	if err != nil {
-		return nil, err
-	}
-	return &elgamalphp.PrivateKey{P: privASN1.P, G: privASN1.G, X: privASN1.X}, nil
-}
-
-func savePEM(filename, blockType string, data []byte) error {
-	block := &pem.Block{
-		Type:  blockType,
-		Bytes: data,
-	}
-	file, err := os.Create(filename)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return pem.Encode(file, block)
-}
-
-func readPEM(filename string) ([]byte, error) {
-	file, err := os.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(file)
-	if block == nil {
-		return nil, fmt.Errorf("failed to parse PEM block")
-	}
-	return block.Bytes, nil
-}
-
-func hashMessage(message []byte) []byte {
-	h := whirlpool.New()
-	h.Write(message)
-	return h.Sum(nil)
-}
-
 func EncodeE521PrivateKey(privateKey *e521.PrivateKey) ([]byte, error) {
 	derBytes, err := privateKey.MarshalPKCS8PrivateKey()
 	if err != nil {
@@ -34756,7 +31996,7 @@ func ParseCertificateRequest(der []byte) (*CertificationRequest, error) {
 	}
 
 	// Caminho não-GOST: delegar ao x509 padrão
-	std, err := x509.ParseCertificateRequest(der)
+	std, err := smx509.ParseCertificateRequest(der)
 	if err != nil {
 		return nil, err
 	}
@@ -34865,6 +32105,18 @@ func parsePrivateKeyAndCertGOST(keyPEM, certPEM []byte) (crypto.Signer, *gostx50
 	}
 
 	return &gost3410.PrivateKeyReverseDigest{Prv: privKey}, cert, nil
+}
+
+type PublicKeyASN1 struct {
+	P *big.Int
+	G *big.Int
+	Y *big.Int
+}
+
+type PrivateKeyASN1 struct {
+	P *big.Int
+	G *big.Int
+	X *big.Int
 }
 
 func isHexDump(input string) bool {
