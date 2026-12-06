@@ -30,14 +30,13 @@ require (
 	github.com/pedroalbanese/cmac v0.0.0-20210429130952-a58975ec8f4c
 	github.com/pedroalbanese/crypto v0.0.0-20230125215802-8b7e99ecbad3
 	github.com/pedroalbanese/crypton v0.0.0-20240325185448-da9f3c02e89e
-	github.com/pedroalbanese/crystals-go v0.0.0-20240315230756-81011b679705
 	github.com/pedroalbanese/cubehash v0.0.0
 	github.com/pedroalbanese/cubehash256 v0.0.0-20240403151932-00980243a56a
 	github.com/pedroalbanese/curupira1 v0.0.5
+	github.com/pedroalbanese/curupira2 v0.0.7
 	github.com/pedroalbanese/curve448 v0.0.0-20240514173232-895b1c6c93a1
 	github.com/pedroalbanese/e2 v0.0.0-20240325185507-eef2e0916dc5
 	github.com/pedroalbanese/e521 v0.1.3
-	github.com/pedroalbanese/eac v0.0.0-20250428171516-10a5a5e733cd
 	github.com/pedroalbanese/eax v0.0.0-20240629182935-b915af1b69bb
 	github.com/pedroalbanese/ecb v0.0.0-20220918174126-1a696b93ae2b
 	github.com/pedroalbanese/ecgdsa v0.0.0-20250309172633-1e9ac31fec97
@@ -74,15 +73,14 @@ require (
 	github.com/pedroalbanese/luffa v0.0.0-20240518171333-cf7dac6a64ae
 	github.com/pedroalbanese/lyra2re v0.0.0-20240520232624-5764a75dde63
 	github.com/pedroalbanese/lyra2rev2 v0.0.0-20240608181906-fe968f886565
+	github.com/pedroalbanese/m511 v0.0.0-psi
 	github.com/pedroalbanese/magenta v0.0.0-20241208214047-a79e5e9ef277
 	github.com/pedroalbanese/makwa-go v0.0.0-20240816162209-f803984910a2
 	github.com/pedroalbanese/mars v0.0.0-20240325185557-fe8b863ed824
-	github.com/pedroalbanese/matrixgl v0.0.9
 	github.com/pedroalbanese/md6 v0.0.0-20240815222317-052c055905a4
 	github.com/pedroalbanese/noekeon v0.0.0-20240325185408-f90c60f5190f
 	github.com/pedroalbanese/ocb v0.0.0-20230501153203-7d2a80fe6a75
 	github.com/pedroalbanese/ocb3 v0.0.0-20250818172449-cf949c2a64b2
-	github.com/pedroalbanese/panama v0.0.0-20240325185906-f9d6500cb56b
 	github.com/pedroalbanese/pmac v0.0.0-20240715205711-f4d312cbf6c5
 	github.com/pedroalbanese/present v0.0.0-20240325185615-de3b5340e616
 	github.com/pedroalbanese/rabbitio v0.0.0-20230209212404-cffc97bafde8
@@ -98,6 +96,9 @@ require (
 	github.com/pedroalbanese/siv v0.0.2
 	github.com/pedroalbanese/skein v0.0.0-20230124182825-ffe5e4ff3827
 	github.com/pedroalbanese/skein-1 v0.0.0-20171112102903-d7f1022db390
+	github.com/pedroalbanese/smaz v0.0.0-alpha
+	github.com/pedroalbanese/snow2 v0.0.0-20260217194013-b1efb030e56b
+	github.com/pedroalbanese/sosemanuk v0.0.0-20260211232824-175382c51a85
 	github.com/pedroalbanese/spritz v0.0.0-20140823220804-e125bc694ec3
 	github.com/pedroalbanese/threefish v0.0.0-20230828205611-8dc287bb1622
 	github.com/pedroalbanese/tiger v0.0.0-20220128183340-a7e964767a9d
@@ -111,6 +112,7 @@ require (
 	github.com/pedroalbanese/xxencode v0.0.15
 	github.com/trailofbits/lms-go v0.0.0-20250218220503-d2f2806cebf9
 	github.com/zeebo/blake3 v0.2.3
+	gitverse.ru/uzer_007/gogost/v2 v2.8.2
 	golang.org/x/crypto v0.58.0
 	golang.org/x/term v0.32.0
 )
@@ -121,16 +123,9 @@ require (
 	github.com/klauspost/cpuid/v2 v2.0.12 // indirect
 	github.com/pedroalbanese/blake256 v0.0.0-20170713140427-6aca07c5447e // indirect
 	github.com/pedroalbanese/bmw256 v0.0.0-20240403151626-135f0d278f9f // indirect
-	github.com/pedroalbanese/curupira2 v0.0.7 // indirect
 	github.com/pedroalbanese/groestl-1 v0.0.0-20230125170437-46d496027e3d // indirect
-	github.com/pedroalbanese/m511 v0.0.0-psi // indirect
-	github.com/pedroalbanese/smaz v0.0.0-alpha // indirect
-	github.com/pedroalbanese/snow v0.0.0-20260216235134-5bbc157a8684 // indirect
-	github.com/pedroalbanese/snow2 v0.0.0-20260217194013-b1efb030e56b // indirect
-	github.com/pedroalbanese/sosemanuk v0.0.0-20260211232824-175382c51a85 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	gitverse.ru/uzer_007/gobase64 v1.2.0 // indirect
-	gitverse.ru/uzer_007/gogost/v2 v2.8.2 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
 
