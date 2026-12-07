@@ -1309,7 +1309,7 @@ edgetk -pkey keygen -algorithm ml-dsa -prv CAPrivate.pem -pub CAPublic.pem
 ```
 #### Self-Signed Certificate Generation:
 ```sh
-edgetk -pkey certgen -key CAPrivate.pem -pub CAPublic.pem -cert CACert.crt
+edgetk -pkey certgen -key CAPrivate.pem -cert CACert.crt
 ```
 #### Check Certificate Authenticity:
 ```sh
@@ -1318,7 +1318,7 @@ echo $?
 ```
 #### Certificate Signing Request (CSR):
 ```sh
-edgetk -pkey req -key Private.pem -pub Public.pem -cert Cert.csr
+edgetk -pkey req -key Private.pem -cert Cert.csr
 ```
 #### Display CSR Information:
 ```sh
@@ -1340,7 +1340,7 @@ echo $?
 ```
 #### Generate Certificate Revocation List (CRL):
 ```sh
-edgetk -pkey crl -key CAPrivate.pem pub CAPublic.pem -cert CACert.crt serials.txt NewCRL.pem
+edgetk -pkey crl -key CAPrivate.pem -cert CACert.crt serials.txt NewCRL.pem
 ```
 #### Display CRL Information:
 ```sh
