@@ -12095,18 +12095,18 @@ Subcommands:
 				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
 			}
 
-			var oid string
-			switch len(keyBytes) {
-			case 1632:
-				oid = "ML-KEM-512"
-			case 2400:
-				oid = "ML-KEM-768"
-			case 3168:
-				oid = "ML-KEM-1024"
-			default:
-				fmt.Errorf("invalid public key size: %d", len(keyBytes))
+			// Extrai o OID do PKCS#8; se for seed (formato antigo), marca como seed.
+			oid := "unknown"
+			if parsed, err := x509.ParsePKCS8PrivateKey(keyBytes); err == nil {
+				switch parsed.(type) {
+				case *mlkem.DecapsulationKey768:
+					oid = "ML-KEM-768"
+				case *mlkem.DecapsulationKey1024:
+					oid = "ML-KEM-1024"
+				}
+			} else if len(keyBytes) == mlkem.SeedSize {
+				oid = "ML-KEM (seed)"
 			}
-
 			fmt.Printf("ASN.1 OID: %s\n", oid)
 
 			os.Exit(0)
@@ -12128,14 +12128,12 @@ Subcommands:
 
 			var oid string
 			switch len(keyBytes) {
-			case 800:
-				oid = "ML-KEM-512"
 			case 1184:
 				oid = "ML-KEM-768"
 			case 1568:
 				oid = "ML-KEM-1024"
 			default:
-				fmt.Errorf("invalid public key size: %d", len(keyBytes))
+				oid = fmt.Sprintf("unknown size: %d", len(keyBytes))
 			}
 			fmt.Printf("ASN.1 OID: %s\n", oid)
 
@@ -12177,8 +12175,6 @@ Subcommands:
 
 			var keySize string
 			switch len(pk) {
-			case 800:
-				keySize = "512-bit"
 			case 1184:
 				keySize = "768-bit"
 			case 1568:
@@ -12274,13 +12270,48 @@ Subcommands:
 				return
 			}
 
-			unwrappedKey, err := UnwrapKey(sk, *cph)
+			ciphertext, err := os.ReadFile(*cph)
 			if err != nil {
-				fmt.Println("Error unwrapping key:", err)
+				fmt.Println("Error reading ciphertext:", err)
 				return
 			}
 
-			fmt.Println("Shared=", hex.EncodeToString(unwrappedKey))
+			// Aceita PKCS#8 (novo) ou seed (formato antigo).
+			var sharedKey []byte
+			if parsed, err := x509.ParsePKCS8PrivateKey(sk); err == nil {
+				switch k := parsed.(type) {
+				case *mlkem.DecapsulationKey768:
+					sharedKey, err = k.Decapsulate(ciphertext)
+				case *mlkem.DecapsulationKey1024:
+					sharedKey, err = k.Decapsulate(ciphertext)
+				default:
+					fmt.Println("Error: unsupported ML-KEM key type")
+					return
+				}
+				if err != nil {
+					fmt.Println("Error unwrapping key:", err)
+					return
+				}
+			} else if len(sk) == mlkem.SeedSize {
+				// Fallback para seed (formato antigo)
+				if k, e := mlkem.NewDecapsulationKey768(sk); e == nil {
+					sharedKey, err = k.Decapsulate(ciphertext)
+				} else if k, e := mlkem.NewDecapsulationKey1024(sk); e == nil {
+					sharedKey, err = k.Decapsulate(ciphertext)
+				} else {
+					fmt.Println("Error: invalid ML-KEM seed")
+					return
+				}
+				if err != nil {
+					fmt.Println("Error unwrapping key:", err)
+					return
+				}
+			} else {
+				fmt.Println("Error: invalid ML-KEM private key")
+				return
+			}
+
+			fmt.Println("Shared=", hex.EncodeToString(sharedKey))
 		}
 	}
 
@@ -12553,7 +12584,27 @@ Subcommands:
 				OrganizationalUnit: []string{organizationunit},
 				StreetAddress:      []string{street},
 				PostalCode:         []string{postalcode},
+				ExtraNames: []pkix.AttributeTypeAndValue{
+					{Type: oidEmailAddress, Value: email},
+				},
 			}
+
+			// SKID: SHA-1 do BIT STRING subjectPublicKey (RFC 5280 §4.2.1.2, método 1)
+			pubDER, err := x509.MarshalPKIXPublicKey(sk.PublicKey())
+			if err != nil {
+				fmt.Println("Error marshaling public key:", err)
+				return
+			}
+			var spki struct {
+				Algorithm pkix.AlgorithmIdentifier
+				PublicKey asn1.BitString
+			}
+			if _, err := asn1.Unmarshal(pubDER, &spki); err != nil {
+				fmt.Println("Error parsing SPKI:", err)
+				return
+			}
+			skidSum := sha1.Sum(spki.PublicKey.Bytes)
+			skid := skidSum[:]
 
 			template := &x509.Certificate{
 				SerialNumber:          serialNumber,
@@ -12563,6 +12614,7 @@ Subcommands:
 				KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 				BasicConstraintsValid: true,
 				IsCA:                  true,
+				SubjectKeyId:          skid,
 			}
 
 			derBytes, err := x509.CreateCertificate(rand.Reader, template, template, sk.PublicKey(), sk)
@@ -12685,6 +12737,9 @@ Subcommands:
 				OrganizationalUnit: []string{organizationunit},
 				StreetAddress:      []string{street},
 				PostalCode:         []string{postalcode},
+				ExtraNames: []pkix.AttributeTypeAndValue{
+					{Type: oidEmailAddress, Value: email},
+				},
 			}
 
 			template := &x509.CertificateRequest{
@@ -12771,14 +12826,72 @@ Subcommands:
 				log.Fatalf("Failed to generate serial number: %v", err)
 			}
 
+			// SKID do titular: SHA-1 do BIT STRING subjectPublicKey da CSR (RFC 5280 §4.2.1.2, método 1)
+			var spki struct {
+				Algorithm pkix.AlgorithmIdentifier
+				PublicKey asn1.BitString
+			}
+			if _, err := asn1.Unmarshal(csr.RawSubjectPublicKeyInfo, &spki); err != nil {
+				fmt.Println("Error parsing CSR SPKI:", err)
+				return
+			}
+			skidSum := sha1.Sum(spki.PublicKey.Bytes)
+			skid := skidSum[:]
+
+			// Extrai o e-mail do Subject da CSR via parse manual.
+			// Não usamos a struct certificationRequest inteira porque o campo
+			// Attributes (explicit [0]) quebra o parser do Go para CSR ML-DSA.
+			var csrOuter struct {
+				CRI       asn1.RawValue
+				SigAlg    pkix.AlgorithmIdentifier
+				Signature asn1.BitString
+			}
+			if _, err := asn1.Unmarshal(csrBlock.Bytes, &csrOuter); err != nil {
+				fmt.Println("Error parsing CSR outer ASN.1:", err)
+				return
+			}
+			var csrCRI struct {
+				Version    int
+				Subject    asn1.RawValue
+				SPKI       asn1.RawValue
+				Attributes asn1.RawValue `asn1:"optional,tag:0"`
+			}
+			if _, err := asn1.Unmarshal(csrOuter.CRI.FullBytes, &csrCRI); err != nil {
+				fmt.Println("Error parsing CSR CRI ASN.1:", err)
+				return
+			}
+			var rdns pkix.RDNSequence
+			if _, err := asn1.Unmarshal(csrCRI.Subject.FullBytes, &rdns); err != nil {
+				fmt.Println("Error parsing CSR Subject ASN.1:", err)
+				return
+			}
+
+			subject := csr.Subject
+			var emails []string
+			for _, rdn := range rdns {
+				for _, atv := range rdn {
+					if atv.Type.Equal(oidEmailAddress) {
+						if s, ok := atv.Value.(string); ok && s != "" {
+							emails = append(emails, s)
+						}
+					}
+				}
+			}
+			for _, e := range emails {
+				subject.ExtraNames = append(subject.ExtraNames,
+					pkix.AttributeTypeAndValue{Type: oidEmailAddress, Value: e})
+			}
+
 			template := &x509.Certificate{
 				SerialNumber:          serialNumber,
-				Subject:               csr.Subject,
+				Subject:               subject,
+				EmailAddresses:        emails,
 				NotBefore:             time.Now(),
 				NotAfter:              notAfter,
 				KeyUsage:              x509.KeyUsageDigitalSignature,
 				BasicConstraintsValid: true,
 				IsCA:                  *isca,
+				SubjectKeyId:          skid,
 			}
 
 			derBytes, err := x509.CreateCertificate(rand.Reader, template, caCert, csr.PublicKey, caSK)
@@ -22270,7 +22383,7 @@ Subcommands:
 			fmt.Print(buf2.String())
 			os.Exit(0)
 		}
-		
+
 		// --- CAMINHO ML-DSA ---
 		// ML-DSA não é reconhecido por certinfo; tentar via x509 padrão.
 		if csrStd, err := x509.ParseCertificateRequest(certPemBlock.Bytes); err == nil {
@@ -22283,13 +22396,45 @@ Subcommands:
 					os.Exit(0)
 				}
 
+				// Extrai o e-mail do Subject via parse manual, pois o
+				// x509.ParseCertificateRequest do Go descarta o OID
+				// emailAddress (1.2.840.113549.1.9.1) ao preencher o Subject.
+				var csrEmails []string
+				var csrOuter struct {
+					CRI       asn1.RawValue
+					SigAlg    pkix.AlgorithmIdentifier
+					Signature asn1.BitString
+				}
+				if _, err := asn1.Unmarshal(certPemBlock.Bytes, &csrOuter); err == nil {
+					var csrCRI struct {
+						Version    int
+						Subject    asn1.RawValue
+						SPKI       asn1.RawValue
+						Attributes asn1.RawValue `asn1:"optional,tag:0"`
+					}
+					if _, err := asn1.Unmarshal(csrOuter.CRI.FullBytes, &csrCRI); err == nil {
+						var rdns pkix.RDNSequence
+						if _, err := asn1.Unmarshal(csrCRI.Subject.FullBytes, &rdns); err == nil {
+							for _, rdn := range rdns {
+								for _, atv := range rdn {
+									if atv.Type.Equal(oidEmailAddress) {
+										if s, ok := atv.Value.(string); ok && s != "" {
+											csrEmails = append(csrEmails, s)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+
 				var buf2 bytes.Buffer
 				buf2.Grow(4096)
 
 				buf2.WriteString(fmt.Sprintf("CSR:\n"))
 				buf2.WriteString(fmt.Sprintf("%4sData:\n", ""))
-				buf2.WriteString(fmt.Sprintf("%8sSubject: %s\n", "", csrStd.Subject))
-				buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s\n", "", csrStd.EmailAddresses))
+				buf2.WriteString(fmt.Sprintf("%8sCommonName: %s\n", "", csrStd.Subject.CommonName))
+				buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %v\n", "", csrEmails))
 
 				buf2.WriteString(fmt.Sprintf("%8sSubject\n            ", ""))
 				printName(csrStd.Subject.Names, &buf2)
