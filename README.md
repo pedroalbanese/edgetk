@@ -246,8 +246,8 @@ Check the [Technical Guideline](http://albanese.atwebpages.com/directrix/) and t
     | EC-SDSA             | O   | O   | O   | O       |          |     |
     | BignV1              | O   | O   | O   | O       |          |     |
     | BIP 340             | O   | O   | O   | O       |          |     |
-    | BLS12-381           | O   |     | O   | O       | O        | O   |
-    | BN256               | O   |     | O   | O       | O        | O   |
+    | BLS12-381           | O   |     | O   | O       | O        |     |
+    | BN256               | O   |     | O   | O       | O        |     |
     | Curve25519          | O   |     | O   | O       |          | O   |
     | Curve448            |     |     | O   | O       |          |     |
     | E-521               |     | O   |     | O       |          | O   |
