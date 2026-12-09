@@ -379,7 +379,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.26  05 Dec 2026")
+		fmt.Println("EDGE Toolkit v1.5.28  09 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -6282,10 +6282,6 @@ Subcommands:
 					*alg = "SLH-DSA"
 				} else if strings.Contains(block.Type, "LMS") {
 					*alg = "LMS"
-				} else if strings.Contains(block.Type, "ML-KEM") {
-					*alg = "ML-KEM"
-				} else if strings.Contains(block.Type, "ML-DSA") {
-					*alg = "ML-DSA"
 				} else if strings.Contains(block.Type, "BN256I") {
 					*alg = "BN256I"
 				} else if strings.Contains(block.Type, "BN256") {
@@ -6306,6 +6302,40 @@ Subcommands:
 					*alg = "SCHNORR"
 				} else if strings.Contains(block.Type, "ELGAMAL") {
 					*alg = "ELGAMAL"
+				} else if block.Type == "PRIVATE KEY" {
+					// Cabeçalho PEM genérico: detecta chave privada ML-DSA, ML-KEM (PKCS#8)
+					// ou seed puro ML-KEM (formato antigo, sem PKCS#8).
+					der := block.Bytes
+					if x509.IsEncryptedPEMBlock(block) {
+						der, err = DecryptPEMBlock(block, []byte(*pwd))
+						if err != nil {
+							log.Fatalf("failed to decrypt PEM block: %v", err)
+						}
+					}
+
+					// ML-KEM: tenta o parser manual primeiro (a stdlib 1.27.1 não suporta).
+					if _, err := parseMLKEMPrivateKeyPKCS8(der); err == nil {
+						*alg = "ML-KEM"
+					} else if len(der) == mlkem.SeedSize {
+						// Seed puro (formato antigo): 64 bytes.
+						*alg = "ML-KEM"
+					} else if priv, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+						switch priv.(type) {
+						case *mldsa.PrivateKey:
+							*alg = "ML-DSA"
+						}
+					}
+				} else if block.Type == "PUBLIC KEY" {
+					// Cabeçalho PEM genérico: detecta chave pública ML-DSA ou ML-KEM.
+					// ML-KEM: parser manual primeiro.
+					if _, err := parseMLKEMPublicKeyPKIX(block.Bytes); err == nil {
+						*alg = "ML-KEM"
+					} else if pub, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
+						switch pub.(type) {
+						case *mldsa.PublicKey:
+							*alg = "ML-DSA"
+						}
+					}
 				}
 			}
 		}
@@ -6316,8 +6346,6 @@ Subcommands:
 					*alg = "SLH-DSA"
 				} else if strings.Contains(block.Type, "LMS") {
 					*alg = "LMS"
-				} else if strings.Contains(block.Type, "ML-DSA") {
-					*alg = "ML-DSA"
 				} else if strings.Contains(block.Type, "BN256I") {
 					*alg = "BN256I"
 				} else if strings.Contains(block.Type, "BN256") {
@@ -6345,8 +6373,6 @@ Subcommands:
 						*alg = "SLH-DSA"
 					} else if strings.Contains(block.Type, "LMS") {
 						*alg = "LMS"
-					} else if strings.Contains(block.Type, "ML-DSA") {
-						*alg = "ML-DSA"
 					} else if strings.Contains(block.Type, "BN256I") {
 						*alg = "BN256I"
 					} else if strings.Contains(block.Type, "BN256") {
@@ -10381,14 +10407,8 @@ Subcommands:
 			*alg = "EC-ELGAMAL"
 		} else if strings.Contains(s, "ELGAMAL") {
 			*alg = "ELGAMAL"
-		} else if strings.Contains(s, "MATRIX") {
-			*alg = "MATRIX"
 		} else if strings.Contains(s, "SCHNORR") {
 			*alg = "SCHNORR"
-		} else if strings.Contains(s, "ML-KEM") {
-			*alg = "ML-KEM"
-		} else if strings.Contains(s, "ML-DSA") {
-			*alg = "ML-DSA"
 		} else if strings.Contains(s, "LMS SECRET") || strings.Contains(s, "LMS PUBLIC") || strings.Contains(s, "LMS CERTIFICATE") || strings.Contains(s, "LMS CERTIFICATE REQUEST") {
 			*alg = "LMS"
 		} else if strings.Contains(s, "ECKCDSA PRIVATE") {
@@ -10434,7 +10454,20 @@ Subcommands:
 				}
 			}
 
-			privKeyInterface, err := smx509.ParsePKCS8PrivateKey(der)
+			var privKeyInterface interface{}
+			if k, e := parseMLKEMPrivateKeyPKCS8(der); e == nil {
+				privKeyInterface = k
+			} else if len(der) == mlkem.SeedSize {
+				if k, e := mlkem.NewDecapsulationKey768(der); e == nil {
+					privKeyInterface = k
+				} else if k, e := mlkem.NewDecapsulationKey1024(der); e == nil {
+					privKeyInterface = k
+				} else {
+					err = e
+				}
+			} else {
+				privKeyInterface, err = x509.ParsePKCS8PrivateKey(der)
+			}
 			if err != nil {
 				log.Fatalf("failed to parse PKCS8 private key: %v", err)
 			}
@@ -10444,6 +10477,12 @@ Subcommands:
 				*alg = "ED25519"
 			case *ecdh.PrivateKey:
 				*alg = "X25519"
+			case *mldsa.PrivateKey:
+				*alg = "ML-DSA"
+			case *mlkem.DecapsulationKey768:
+				*alg = "ML-KEM"
+			case *mlkem.DecapsulationKey1024:
+				*alg = "ML-KEM"
 			default:
 				log.Fatalf("unknown key type: %T", k)
 			}
@@ -12065,255 +12104,284 @@ Subcommands:
 	}
 
 	if (strings.ToUpper(*alg) == "ML-KEM") && (*pkey == "keygen" || *pkey == "wrapkey" || *pkey == "unwrapkey" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart") {
-		var blockType string
-		if *key != "" {
-			pemData, err := ioutil.ReadFile(*key)
-			if err != nil {
-				fmt.Println("Error reading PEM file:", err)
-				os.Exit(1)
-			}
-			block, _ := pem.Decode(pemData)
-			if block == nil {
-				fmt.Println("Error decoding PEM block")
-				os.Exit(1)
-			}
-			blockType = block.Type
+	var blockType string
+	if *key != "" {
+		pemData, err := ioutil.ReadFile(*key)
+		if err != nil {
+			fmt.Println("Error reading PEM file:", err)
+			os.Exit(1)
 		}
-		if *pkey == "text" && *key != "" && blockType == "ML-KEM SECRET KEY" {
-			keyBytes, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-			pubKeyPEM := pem.Block{Type: "ML-KEM SECRET KEY", Bytes: keyBytes}
-			keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
-			fmt.Print(keyPEMText)
-			fmt.Println("SecretKey:")
-			p := fmt.Sprintf("%x", keyBytes)
-			splitz := SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-
-			// Extrai o OID do PKCS#8; se for seed (formato antigo), marca como seed.
-			oid := "unknown"
-			if parsed, err := x509.ParsePKCS8PrivateKey(keyBytes); err == nil {
-				switch parsed.(type) {
-				case *mlkem.DecapsulationKey768:
-					oid = "ML-KEM-768"
-				case *mlkem.DecapsulationKey1024:
-					oid = "ML-KEM-1024"
-				}
-			} else if len(keyBytes) == mlkem.SeedSize {
-				oid = "ML-KEM (seed)"
-			}
-			fmt.Printf("ASN.1 OID: %s\n", oid)
-
-			os.Exit(0)
-		} else if *pkey == "text" && *key != "" && blockType == "ML-KEM PUBLIC KEY" {
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-			pubKeyPEM := pem.Block{Type: "ML-KEM PUBLIC KEY", Bytes: keyBytes}
-			keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
-			fmt.Print(keyPEMText)
-			fmt.Println("PublicKey:")
-			p := fmt.Sprintf("%x", keyBytes)
-			splitz := SplitSubN(p, 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
-			}
-
-			var oid string
-			switch len(keyBytes) {
-			case 1184:
-				oid = "ML-KEM-768"
-			case 1568:
-				oid = "ML-KEM-1024"
-			default:
-				oid = fmt.Sprintf("unknown size: %d", len(keyBytes))
-			}
-			fmt.Printf("ASN.1 OID: %s\n", oid)
-
-			skid := sha3.Sum256(keyBytes)
-			fmt.Printf("\nKeyID: %x \n", skid[:20])
-			os.Exit(0)
+		block, _ := pem.Decode(pemData)
+		if block == nil {
+			fmt.Println("Error decoding PEM block")
+			os.Exit(1)
 		}
-		if *pkey == "fingerprint" && *key != "" {
-			keyBytes, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error reading key from PEM:", err)
-				os.Exit(1)
-			}
-			fingerprint := calculateFingerprint(keyBytes)
-			fmt.Printf("Fingerprint: %s\n", fingerprint)
-			os.Exit(0)
-		}
-		if *pkey == "randomart" && *key != "" {
-			pubFile, err := os.Open(*key)
-			if err != nil {
-				fmt.Println("Error opening public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting public key file info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			var keySize string
-			switch len(pk) {
-			case 1184:
-				keySize = "768-bit"
-			case 1568:
-				keySize = "1024-bit"
-			default:
-				keySize = "unknown size"
-			}
-
-			fmt.Printf("ML-KEM (%s)\n", keySize)
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-			os.Exit(0)
-		}
-		if *pkey == "keygen" {
-			pk, sk, err := GenerateMLKEM(*length)
-			if err != nil {
-				fmt.Println("Error:", err)
-				return
-			}
-
-			block := &pem.Block{
-				Type:  "ML-KEM SECRET KEY",
-				Bytes: sk,
-			}
-			if err := savePEMToFile(*priv, block, true); err != nil {
-				fmt.Println("Error saving keys:", err)
-				return
-			}
-
-			block = &pem.Block{
-				Type:  "ML-KEM PUBLIC KEY",
-				Bytes: pk,
-			}
-
-			if err := savePEMToFile(*pub, block, false); err != nil {
-				fmt.Println("Error saving keys:", err)
-				return
-			}
-
-			privPath, err := filepath.Abs(*priv)
-			if err != nil {
-				fmt.Println("Error getting absolute path for private key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Private Key saved to: %s\n", privPath)
-
-			pubPath, err := filepath.Abs(*pub)
-			if err != nil {
-				fmt.Println("Error getting absolute path for public key:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Public Key saved to: %s\n", pubPath)
-
-			fingerprint := calculateFingerprint(pk)
-			fmt.Printf("Fingerprint: %s\n", fingerprint)
-
-			fmt.Printf("ML-KEM (%d-bit)\n", *length)
-
-			pubFile, err := os.Open(*pub)
-			if err != nil {
-				fmt.Println("Error opening public key file:", err)
-				os.Exit(1)
-			}
-			defer pubFile.Close()
-
-			pubInfo, err := pubFile.Stat()
-			if err != nil {
-				fmt.Println("Error getting public key file info:", err)
-				os.Exit(1)
-			}
-
-			pubBuf := make([]byte, pubInfo.Size())
-			pubFile.Read(pubBuf)
-			randomArt := randomart.FromString(string(pubBuf))
-			fmt.Println(randomArt)
-		} else if *pkey == "wrapkey" {
-			pk, err := readKeyFromPEM(*key, false)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			err = WrapKey(pk)
-			if err != nil {
-				fmt.Println(err)
-				return
-			}
-		} else if *pkey == "unwrapkey" {
-			sk, err := readKeyFromPEM(*key, true)
-			if err != nil {
-				fmt.Println("Error loading key:", err)
-				return
-			}
-
-			ciphertext, err := os.ReadFile(*cph)
-			if err != nil {
-				fmt.Println("Error reading ciphertext:", err)
-				return
-			}
-
-			// Aceita PKCS#8 (novo) ou seed (formato antigo).
-			var sharedKey []byte
-			if parsed, err := x509.ParsePKCS8PrivateKey(sk); err == nil {
-				switch k := parsed.(type) {
-				case *mlkem.DecapsulationKey768:
-					sharedKey, err = k.Decapsulate(ciphertext)
-				case *mlkem.DecapsulationKey1024:
-					sharedKey, err = k.Decapsulate(ciphertext)
-				default:
-					fmt.Println("Error: unsupported ML-KEM key type")
-					return
-				}
-				if err != nil {
-					fmt.Println("Error unwrapping key:", err)
-					return
-				}
-			} else if len(sk) == mlkem.SeedSize {
-				// Fallback para seed (formato antigo)
-				if k, e := mlkem.NewDecapsulationKey768(sk); e == nil {
-					sharedKey, err = k.Decapsulate(ciphertext)
-				} else if k, e := mlkem.NewDecapsulationKey1024(sk); e == nil {
-					sharedKey, err = k.Decapsulate(ciphertext)
-				} else {
-					fmt.Println("Error: invalid ML-KEM seed")
-					return
-				}
-				if err != nil {
-					fmt.Println("Error unwrapping key:", err)
-					return
-				}
-			} else {
-				fmt.Println("Error: invalid ML-KEM private key")
-				return
-			}
-
-			fmt.Println("Shared=", hex.EncodeToString(sharedKey))
-		}
+		blockType = block.Type
 	}
+	if *pkey == "text" && *key != "" && blockType == "PRIVATE KEY" {
+		keyBytes, err := readKeyFromPEM(*key, true)
+		if err != nil {
+			fmt.Println("Error reading key from PEM:", err)
+			os.Exit(1)
+		}
+		pubKeyPEM := pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}
+		keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
+		fmt.Print(keyPEMText)
+		fmt.Println("SecretKey:")
+		p := fmt.Sprintf("%x", keyBytes)
+		splitz := SplitSubN(p, 2)
+		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
+			fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
+		}
+
+		// PKCS#8 real: extrai o OID do ASN.1.
+		oid := "unknown"
+		if parsed, err := parseMLKEMPrivateKeyPKCS8(keyBytes); err == nil {
+			switch parsed.(type) {
+			case *mlkem.DecapsulationKey768:
+				oid = "ML-KEM-768"
+			case *mlkem.DecapsulationKey1024:
+				oid = "ML-KEM-1024"
+			}
+		}
+		fmt.Printf("ASN.1 OID: %s\n", oid)
+
+		os.Exit(0)
+	} else if *pkey == "text" && *key != "" && blockType == "PUBLIC KEY" {
+		keyBytes, err := readKeyFromPEM(*key, false)
+		if err != nil {
+			fmt.Println("Error reading key from PEM:", err)
+			os.Exit(1)
+		}
+		pubKeyPEM := pem.Block{Type: "PUBLIC KEY", Bytes: keyBytes}
+		keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
+		fmt.Print(keyPEMText)
+		fmt.Println("PublicKey:")
+		p := fmt.Sprintf("%x", keyBytes)
+		splitz := SplitSubN(p, 2)
+		for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
+			fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
+		}
+
+		var oid string
+		if parsed, err := parseMLKEMPublicKeyPKIX(keyBytes); err == nil {
+			switch parsed.(type) {
+			case *mlkem.EncapsulationKey768:
+				oid = "ML-KEM-768"
+			case *mlkem.EncapsulationKey1024:
+				oid = "ML-KEM-1024"
+			}
+		} else {
+			oid = fmt.Sprintf("parse error: %v", err)
+		}
+		fmt.Printf("ASN.1 OID: %s\n", oid)
+
+		skid := sha3.Sum256(keyBytes)
+		fmt.Printf("\nKeyID: %x \n", skid[:20])
+		os.Exit(0)
+	}
+	if *pkey == "fingerprint" && *key != "" {
+		keyBytes, err := readKeyFromPEM(*key, false)
+		if err != nil {
+			fmt.Println("Error reading key from PEM:", err)
+			os.Exit(1)
+		}
+		fingerprint := calculateFingerprint(keyBytes)
+		fmt.Printf("Fingerprint: %s\n", fingerprint)
+		os.Exit(0)
+	}
+	if *pkey == "randomart" && *key != "" {
+		pubFile, err := os.Open(*key)
+		if err != nil {
+			fmt.Println("Error opening public key file:", err)
+			os.Exit(1)
+		}
+		defer pubFile.Close()
+
+		pubInfo, err := pubFile.Stat()
+		if err != nil {
+			fmt.Println("Error getting public key file info:", err)
+			os.Exit(1)
+		}
+
+		pubBuf := make([]byte, pubInfo.Size())
+
+		pk, err := readKeyFromPEM(*key, false)
+		if err != nil {
+			fmt.Println("Error loading key:", err)
+			return
+		}
+
+		var keySize string
+		if parsed, err := parseMLKEMPublicKeyPKIX(pk); err == nil {
+			switch parsed.(type) {
+			case *mlkem.EncapsulationKey768:
+				keySize = "768-bit"
+			case *mlkem.EncapsulationKey1024:
+				keySize = "1024-bit"
+			}
+		} else {
+			keySize = "unknown size"
+		}
+
+		fmt.Printf("ML-KEM (%s)\n", keySize)
+		pubFile.Read(pubBuf)
+		randomArt := randomart.FromString(string(pubBuf))
+		fmt.Println(randomArt)
+		os.Exit(0)
+	}
+	if *pkey == "keygen" {
+		dk768, dk1024, err := GenerateMLKEM(*length)
+		if err != nil {
+			fmt.Println("Error:", err)
+			return
+		}
+
+		var dk, ek interface{}
+		if dk768 != nil {
+			dk, ek = dk768, dk768.EncapsulationKey()
+		} else {
+			dk, ek = dk1024, dk1024.EncapsulationKey()
+		}
+
+		privDER, err := marshalMLKEMPrivateKeyPKCS8(dk)
+		if err != nil {
+			fmt.Println("Error marshaling PKCS#8:", err)
+			return
+		}
+		pubDER, err := marshalMLKEMPublicKeyPKIX(ek)
+		if err != nil {
+			fmt.Println("Error marshaling SPKI:", err)
+			return
+		}
+
+		block := &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: privDER,
+		}
+		if err := savePEMToFile(*priv, block, true); err != nil {
+			fmt.Println("Error saving keys:", err)
+			return
+		}
+
+		block = &pem.Block{
+			Type:  "PUBLIC KEY",
+			Bytes: pubDER,
+		}
+
+		if err := savePEMToFile(*pub, block, false); err != nil {
+			fmt.Println("Error saving keys:", err)
+			return
+		}
+
+		privPath, err := filepath.Abs(*priv)
+		if err != nil {
+			fmt.Println("Error getting absolute path for private key:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Private Key saved to: %s\n", privPath)
+
+		pubPath, err := filepath.Abs(*pub)
+		if err != nil {
+			fmt.Println("Error getting absolute path for public key:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Public Key saved to: %s\n", pubPath)
+
+		fingerprint := calculateFingerprint(pubDER)
+		fmt.Printf("Fingerprint: %s\n", fingerprint)
+
+		fmt.Printf("ML-KEM (%d-bit)\n", *length)
+
+		pubFile, err := os.Open(*pub)
+		if err != nil {
+			fmt.Println("Error opening public key file:", err)
+			os.Exit(1)
+		}
+		defer pubFile.Close()
+
+		pubInfo, err := pubFile.Stat()
+		if err != nil {
+			fmt.Println("Error getting public key file info:", err)
+			os.Exit(1)
+		}
+
+		pubBuf := make([]byte, pubInfo.Size())
+		pubFile.Read(pubBuf)
+		randomArt := randomart.FromString(string(pubBuf))
+		fmt.Println(randomArt)
+	} else if *pkey == "wrapkey" {
+		pk, err := readKeyFromPEM(*key, false)
+		if err != nil {
+			fmt.Println("Error loading key:", err)
+			return
+		}
+
+		parsed, err := parseMLKEMPublicKeyPKIX(pk)
+		if err != nil {
+			fmt.Println("Error parsing public key:", err)
+			return
+		}
+
+		var ss, ct []byte
+		switch k := parsed.(type) {
+		case *mlkem.EncapsulationKey768:
+			ss, ct = k.Encapsulate()
+		case *mlkem.EncapsulationKey1024:
+			ss, ct = k.Encapsulate()
+		}
+
+		var writer io.Writer
+		if *cph == "" {
+			writer = os.Stdout
+		} else {
+			file, err := os.Create(*cph)
+			if err != nil {
+				fmt.Println("Error opening cipher file:", err)
+				return
+			}
+			defer file.Close()
+			writer = file
+		}
+		if _, err := writer.Write(ct); err != nil {
+			fmt.Println("Error writing ciphertext:", err)
+			return
+		}
+		fmt.Println("Shared=", hex.EncodeToString(ss))
+	} else if *pkey == "unwrapkey" {
+		sk, err := readKeyFromPEM(*key, true)
+		if err != nil {
+			fmt.Println("Error loading key:", err)
+			return
+		}
+
+		ciphertext, err := os.ReadFile(*cph)
+		if err != nil {
+			fmt.Println("Error reading ciphertext:", err)
+			return
+		}
+
+		parsed, err := parseMLKEMPrivateKeyPKCS8(sk)
+		if err != nil {
+			fmt.Println("Error parsing PKCS#8:", err)
+			return
+		}
+
+		var sharedKey []byte
+		switch k := parsed.(type) {
+		case *mlkem.DecapsulationKey768:
+			sharedKey, err = k.Decapsulate(ciphertext)
+		case *mlkem.DecapsulationKey1024:
+			sharedKey, err = k.Decapsulate(ciphertext)
+		}
+		if err != nil {
+			fmt.Println("Error unwrapping key:", err)
+			return
+		}
+
+		fmt.Println("Shared=", hex.EncodeToString(sharedKey))
+	}
+}
 
 	if (strings.ToUpper(*alg) == "ML-DSA") && (*pkey == "keygen" || *pkey == "certgen" || *pkey == "req" || *pkey == "x509" || *pkey == "check" || *pkey == "crl" || *pkey == "validate" || *pkey == "sign" || *pkey == "verify" || *pkey == "text" || *pkey == "fingerprint" || *pkey == "randomart") {
 		var blockType string
@@ -12330,13 +12398,13 @@ Subcommands:
 			}
 			blockType = block.Type
 		}
-		if *pkey == "text" && *key != "" && blockType == "ML-DSA SECRET KEY" {
+		if *pkey == "text" && *key != "" && blockType == "PRIVATE KEY" {
 			keyBytes, err := readKeyFromPEM(*key, true)
 			if err != nil {
 				fmt.Println("Error reading key from PEM:", err)
 				os.Exit(1)
 			}
-			pubKeyPEM := pem.Block{Type: "ML-DSA SECRET KEY", Bytes: keyBytes}
+			pubKeyPEM := pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}
 			keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
 			fmt.Print(keyPEMText)
 			fmt.Println("SecretKey:")
@@ -12355,13 +12423,13 @@ Subcommands:
 			fmt.Printf("ASN.1 OID: %s\n", oid)
 
 			os.Exit(0)
-		} else if *pkey == "text" && *key != "" && blockType == "ML-DSA PUBLIC KEY" {
+		} else if *pkey == "text" && *key != "" && blockType == "PUBLIC KEY" {
 			keyBytes, err := readKeyFromPEM(*key, false)
 			if err != nil {
 				fmt.Println("Error reading key from PEM:", err)
 				os.Exit(1)
 			}
-			pubKeyPEM := pem.Block{Type: "ML-DSA PUBLIC KEY", Bytes: keyBytes}
+			pubKeyPEM := pem.Block{Type: "PUBLIC KEY", Bytes: keyBytes}
 			keyPEMText := string(pem.EncodeToMemory(&pubKeyPEM))
 			fmt.Print(keyPEMText)
 			fmt.Println("PublicKey:")
@@ -12436,7 +12504,7 @@ Subcommands:
 			}
 
 			block := &pem.Block{
-				Type:  "ML-DSA SECRET KEY",
+				Type:  "PRIVATE KEY",
 				Bytes: sk,
 			}
 			if err := savePEMToFile(*priv, block, true); err != nil {
@@ -12445,7 +12513,7 @@ Subcommands:
 			}
 
 			block = &pem.Block{
-				Type:  "ML-DSA PUBLIC KEY",
+				Type:  "PUBLIC KEY",
 				Bytes: pk,
 			}
 
@@ -25863,6 +25931,162 @@ func getAlgorithmName(oid string) string {
 }
 
 var (
+	oidMLKEM768  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 2}
+	oidMLKEM1024 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
+)
+
+func marshalMLKEMPrivateKeyPKCS8(dk interface{}) ([]byte, error) {
+	var oid asn1.ObjectIdentifier
+	var seed []byte
+
+	switch k := dk.(type) {
+	case *mlkem.DecapsulationKey768:
+		oid = oidMLKEM768
+		seed = k.Bytes()
+	case *mlkem.DecapsulationKey1024:
+		oid = oidMLKEM1024
+		seed = k.Bytes()
+	default:
+		return nil, fmt.Errorf("unsupported ML-KEM key type")
+	}
+
+	if len(seed) != mlkem.SeedSize {
+		return nil, fmt.Errorf("unexpected seed size: %d", len(seed))
+	}
+
+	inner := make([]byte, 2+len(seed))
+	inner[0] = 0x80
+	inner[1] = byte(len(seed))
+	copy(inner[2:], seed)
+
+	type algorithmIdentifier struct {
+		Algorithm  asn1.ObjectIdentifier
+		Parameters asn1.RawValue `asn1:"optional"`
+	}
+	type privateKeyInfo struct {
+		Version    int
+		Algo       algorithmIdentifier
+		PrivateKey []byte
+	}
+
+	pki := privateKeyInfo{
+		Version:    0,
+		Algo:       algorithmIdentifier{Algorithm: oid},
+		PrivateKey: inner,
+	}
+	return asn1.Marshal(pki)
+}
+
+func marshalMLKEMPublicKeyPKIX(pub interface{}) ([]byte, error) {
+	var oid asn1.ObjectIdentifier
+	var raw []byte
+
+	switch k := pub.(type) {
+	case *mlkem.EncapsulationKey768:
+		oid = oidMLKEM768
+		raw = k.Bytes()
+	case *mlkem.EncapsulationKey1024:
+		oid = oidMLKEM1024
+		raw = k.Bytes()
+	default:
+		return nil, fmt.Errorf("unsupported ML-KEM public key type")
+	}
+
+	type algorithmIdentifier struct {
+		Algorithm  asn1.ObjectIdentifier
+		Parameters asn1.RawValue `asn1:"optional"`
+	}
+	type subjectPublicKeyInfo struct {
+		Algo algorithmIdentifier
+		Pub  asn1.BitString
+	}
+
+	spki := subjectPublicKeyInfo{
+		Algo: algorithmIdentifier{Algorithm: oid},
+		Pub:  asn1.BitString{Bytes: raw, BitLength: len(raw) * 8},
+	}
+	return asn1.Marshal(spki)
+}
+
+func parseMLKEMPrivateKeyPKCS8(der []byte) (interface{}, error) {
+	type algorithmIdentifier struct {
+		Algorithm  asn1.ObjectIdentifier
+		Parameters asn1.RawValue `asn1:"optional"`
+	}
+	type privateKeyInfo struct {
+		Version    int
+		Algo       algorithmIdentifier
+		PrivateKey []byte
+	}
+
+	var pki privateKeyInfo
+	if rest, err := asn1.Unmarshal(der, &pki); err != nil {
+		return nil, err
+	} else if len(rest) != 0 {
+		return nil, errors.New("trailing data after PKCS#8")
+	}
+
+	if pki.Version != 0 {
+		return nil, fmt.Errorf("unsupported PKCS#8 version: %d", pki.Version)
+	}
+
+	var seed asn1.RawValue
+	if rest, err := asn1.Unmarshal(pki.PrivateKey, &seed); err != nil {
+		return nil, err
+	} else if len(rest) != 0 {
+		return nil, errors.New("trailing data after CHOICE")
+	}
+
+	if seed.Class != asn1.ClassContextSpecific || seed.Tag != 0 || seed.IsCompound {
+		return nil, fmt.Errorf("unexpected ML-KEM seed encoding: class=%d tag=%d compound=%v",
+			seed.Class, seed.Tag, seed.IsCompound)
+	}
+	if len(seed.Bytes) != mlkem.SeedSize {
+		return nil, fmt.Errorf("unexpected seed size: %d", len(seed.Bytes))
+	}
+
+	switch {
+	case pki.Algo.Algorithm.Equal(oidMLKEM768):
+		return mlkem.NewDecapsulationKey768(seed.Bytes)
+	case pki.Algo.Algorithm.Equal(oidMLKEM1024):
+		return mlkem.NewDecapsulationKey1024(seed.Bytes)
+	default:
+		return nil, fmt.Errorf("unsupported ML-KEM OID: %v", pki.Algo.Algorithm)
+	}
+}
+
+func parseMLKEMPublicKeyPKIX(der []byte) (interface{}, error) {
+	type algorithmIdentifier struct {
+		Algorithm  asn1.ObjectIdentifier
+		Parameters asn1.RawValue `asn1:"optional"`
+	}
+	type subjectPublicKeyInfo struct {
+		Algo algorithmIdentifier
+		Pub  asn1.BitString
+	}
+
+	var spki subjectPublicKeyInfo
+	if rest, err := asn1.Unmarshal(der, &spki); err != nil {
+		return nil, err
+	} else if len(rest) != 0 {
+		return nil, errors.New("trailing data after SPKI")
+	}
+
+	if spki.Pub.BitLength%8 != 0 {
+		return nil, errors.New("BIT STRING not byte-aligned")
+	}
+
+	switch {
+	case spki.Algo.Algorithm.Equal(oidMLKEM768):
+		return mlkem.NewEncapsulationKey768(spki.Pub.Bytes)
+	case spki.Algo.Algorithm.Equal(oidMLKEM1024):
+		return mlkem.NewEncapsulationKey1024(spki.Pub.Bytes)
+	default:
+		return nil, fmt.Errorf("unsupported ML-KEM OID: %v", spki.Algo.Algorithm)
+	}
+}
+
+var (
 	name, number, country, province, locality, organization, organizationunit, street, email, postalcode string
 )
 
@@ -26050,6 +26274,9 @@ func printKeyDetails(block *pem.Block) {
 	var err error
 	parsers := []func([]byte) (interface{}, error){
 		func(b []byte) (interface{}, error) {
+			return parseMLKEMPublicKeyPKIX(b)
+		},
+		func(b []byte) (interface{}, error) {
 			return smx509.ParsePKIXPublicKey(b)
 		},
 		func(b []byte) (interface{}, error) {
@@ -26124,6 +26351,10 @@ func printKeyDetails(block *pem.Block) {
 		log.Fatal("Failed to parse public key:", err)
 	}
 	switch publicInterface.(type) {
+	case *mlkem.EncapsulationKey768:
+		fmt.Fprintln(os.Stderr, "ML-KEM-768")
+	case *mlkem.EncapsulationKey1024:
+		fmt.Fprintln(os.Stderr, "ML-KEM-1024")
 	case *rsa.PublicKey:
 		publicKey := publicInterface.(*rsa.PublicKey)
 		fmt.Fprintf(os.Stderr, "RSA (%v-bit)\n", publicKey.N.BitLen())
@@ -28848,38 +29079,20 @@ func readKeyFromPEM(fileName string, isPrivateKey bool) ([]byte, error) {
 	return block.Bytes, nil
 }
 
-func GenerateMLKEM(size int) ([]byte, []byte, error) {
-	var seed []byte
-
-	if *seedStr != "" {
-		var err error
-		seed, err = hex.DecodeString(*seedStr) // <-- CORREÇÃO: err é usado no if abaixo
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid seed format (expected hex): %v", err)
-		}
-		if len(seed) != mlkem.SeedSize {
-			return nil, nil, fmt.Errorf("seed must be exactly %d bytes", mlkem.SeedSize)
-		}
-	} else {
-		seed = make([]byte, mlkem.SeedSize)
-		if _, err := rand.Read(seed); err != nil {
-			return nil, nil, err
-		}
-	}
-
+func GenerateMLKEM(size int) (*mlkem.DecapsulationKey768, *mlkem.DecapsulationKey1024, error) {
 	switch size {
 	case 768:
-		dk, err := mlkem.NewDecapsulationKey768(seed)
+		dk, err := mlkem.GenerateKey768()
 		if err != nil {
 			return nil, nil, err
 		}
-		return dk.EncapsulationKey().Bytes(), dk.Bytes(), nil
+		return dk, nil, nil
 	case 1024:
-		dk, err := mlkem.NewDecapsulationKey1024(seed)
+		dk, err := mlkem.GenerateKey1024()
 		if err != nil {
 			return nil, nil, err
 		}
-		return dk.EncapsulationKey().Bytes(), dk.Bytes(), nil
+		return nil, dk, nil
 	default:
 		return nil, nil, fmt.Errorf("invalid key size: %d. Valid sizes are: 768 or 1024-bit.", size)
 	}
