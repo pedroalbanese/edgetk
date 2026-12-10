@@ -12677,12 +12677,14 @@ Subcommands:
 			template := &x509.Certificate{
 				SerialNumber:          serialNumber,
 				Subject:               subject,
+				EmailAddresses:        []string{email},
 				NotBefore:             time.Now(),
 				NotAfter:              notAfter,
 				KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 				BasicConstraintsValid: true,
 				IsCA:                  true,
 				SubjectKeyId:          skid,
+				AuthorityKeyId:        skid, 
 			}
 
 			derBytes, err := x509.CreateCertificate(rand.Reader, template, template, sk.PublicKey(), sk)
