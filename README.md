@@ -915,6 +915,12 @@ The architecture of the IBE Key Management System ensures secure generation of p
 Threshold IBE enhances the classic Boneh-Franklin scheme by introducing a distributed Private Key Generator (PKG). Instead of a single trusted entity holding the master secret key, the secret is shared across multiple servers using Shamir's Secret Sharing. To extract a private key for a given identity, at least $t$ out of $n$ servers must collaborate. Each server computes a partial key share, which is then combined via Lagrange interpolation to reconstruct the user's full private key. This model mitigates single points of failure and strengthens resilience against key compromise. 
 
 ```mermaid
+---
+config:
+  layout: dagre
+  flowchart:
+    curve: basis
+---
 graph TD
     TA[Trusted Authority] --> S1[Server 1]
     TA --> S2[Server 2]
@@ -929,23 +935,15 @@ graph TD
     User --> Key[Private Key]
 
     subgraph Formulas
-        F1["Setup:
-        s ∈ Z_q
-        f(x) = s + a₁x + ... + aₜ₋₁xᵗ⁻¹
-        sᵢ = f(i)"]
-        F2["Partial Key Extraction:
-        Q_ID = H₁(ID)
-        dᵢ = sᵢ · Q_ID"]
-        F3["Key Reconstruction:
-        λⱼ = Π (xₖ/(xₖ - xⱼ))
-        d_ID = Σ λⱼ · dᵢⱼ"]
+        F1["Setup:<br/>s ∈ Z_q<br/>f(x) = s + a₁x + ... + aₜ₋₁xᵗ⁻¹<br/>sᵢ = f(i)"]
+        F2["Partial Key Extraction:<br/>Q_ID = H₁(ID)<br/>dᵢ = sᵢ · Q_ID"]
+        F3["Key Reconstruction:<br/>λⱼ = Π (xₖ/(xₖ - xⱼ))<br/>d_ID = Σ λⱼ · dᵢⱼ"]
     end
 
     F1 -.-> TA
     F2 -.-> S5
     F3 -.-> Key
 
-    %% Threshold indication
     S1:::threshold
     S3:::threshold
     S5:::threshold
