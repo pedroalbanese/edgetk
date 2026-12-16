@@ -8,7 +8,7 @@ require (
 	github.com/RyuaNerin/go-krypto v1.3.0
 	github.com/deatil/go-cryptobin v1.0.4018
 	github.com/emmansun/certinfo v0.1.0
-	github.com/emmansun/gmsm v0.32.0
+	github.com/emmansun/gmsm v0.41.1
 	github.com/emmansun/go-pkcs12 v0.3.0
 	github.com/kasperdi/SPHINCSPLUS-golang v0.0.0-20231223193046-84468b93f7e9
 	github.com/pedroalbanese/IGE-go v0.0.0-20140730194654-752bc7fd80fb
