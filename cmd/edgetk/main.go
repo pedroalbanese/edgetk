@@ -138,7 +138,7 @@ import (
 	"github.com/pedroalbanese/curve448/ed448"
 	"github.com/pedroalbanese/curve448/x448"
 	"github.com/pedroalbanese/e2"
-	"github.com/pedroalbanese/e521"
+	e521 "github.com/pedroalbanese/e521/fiat"
 	"github.com/pedroalbanese/eax"
 	"github.com/pedroalbanese/ecb"
 	"github.com/pedroalbanese/ecgdsa"
@@ -379,7 +379,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.28  09 Dec 2026")
+		fmt.Println("EDGE Toolkit v1.5.30-alpha  16 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -6493,7 +6493,7 @@ Subcommands:
 		}
 		pubkey = privatekey.PublicKey
 		pripem, _ := EncodePrivateKey(privatekey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodePublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6541,7 +6541,7 @@ Subcommands:
 
 		pubkey := privateKey.PublicKey
 		pripem, _ := EncodeECKCDSAPrivateKey(privateKey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeECKCDSAPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6589,7 +6589,7 @@ Subcommands:
 
 		pubkey := privateKey.PublicKey
 		pripem, _ := EncodeECGDSAPrivateKey(privateKey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeECGDSAPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6637,7 +6637,7 @@ Subcommands:
 
 		pubkey := privateKey.PublicKey
 		pripem, _ := EncodeECSDSAPrivateKey(privateKey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeECSDSAPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6685,7 +6685,7 @@ Subcommands:
 
 		pubkey := privateKey.PublicKey
 		pripem, _ := EncodeBIP0340PrivateKey(privateKey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeBIP0340PublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6735,7 +6735,7 @@ Subcommands:
 
 		pubkey := pk.PublicKey
 		pripem, _ := EncodeANSSIPrivateKey(pk)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeANSSIPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -6865,7 +6865,7 @@ Subcommands:
 		if err != nil {
 			log.Fatal("Error encoding private key:", err)
 		}
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, err := EncodeE521PublicKey(pubkey)
 		if err != nil {
@@ -7079,7 +7079,7 @@ Subcommands:
 		if err != nil {
 			log.Fatal("Error encoding private key:", err)
 		}
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, err := EncodeKGPublicKey(pubkey)
 		if err != nil {
@@ -7312,7 +7312,7 @@ Subcommands:
 
 		pubkey := pk.PublicKey
 		pripem, _ := EncodeKOBLITZPrivateKey(pk)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeKOBLITZPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -7448,7 +7448,7 @@ Subcommands:
 
 		pubkey := pk.PublicKey
 		pripem, _ := EncodeTomPrivateKey(pk)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeTomPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -7583,7 +7583,7 @@ Subcommands:
 
 		pubkey := privateKey.PublicKey
 		pripem, _ := EncodeBIGNPrivateKey(privateKey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeBIGNPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -7645,7 +7645,7 @@ Subcommands:
 		}
 		pubkey = privatekey.PublicKey
 		pripem, _ := EncodeSM2PrivateKey(privatekey)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodePublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -7758,7 +7758,7 @@ Subcommands:
 
 		pubkey := pk.PublicKey
 		pripem, _ := EncodeNUMSPrivateKey(pk)
-		ioutil.WriteFile(*priv, pripem, 0644)
+		ioutil.WriteFile(*priv, pripem, 0600)
 
 		pubpem, _ := EncodeNUMSPublicKey(&pubkey)
 		ioutil.WriteFile(*pub, pubpem, 0644)
@@ -18437,8 +18437,8 @@ Subcommands:
 			fmt.Printf("Tom (%v-bit)\n", curve.Params().BitSize)
 		case *e521.PublicKey:
 			publicKey := publicInterface.(*e521.PublicKey)
-			curve := publicKey.Curve
-			fmt.Printf("E-521 (%v-bit)\n", curve.Params().BitSize)
+			_ = publicKey
+			fmt.Printf("E-521 (%v-bit)\n", 521)
 		case *m511.PublicKey:
 			publicKey := publicInterface.(*m511.PublicKey)
 			curve := publicKey.Curve
@@ -18773,8 +18773,8 @@ Subcommands:
 			os.Exit(0)
 		} else if *pkey == "modulus" && (strings.ToUpper(*alg) == "E-521") {
 			var publicKey = publicInterface.(*e521.PublicKey)
-			fmt.Printf("Public.X=%X\n", publicKey.X)
-			fmt.Printf("Public.Y=%X\n", publicKey.Y)
+			fmt.Printf("Public.X=%X\n", publicKey.X.Bytes())
+			fmt.Printf("Public.Y=%X\n", publicKey.Y.Bytes())
 			os.Exit(0)
 		} else if *pkey == "modulus" && (strings.ToUpper(*alg) == "M-511") {
 			var publicKey = publicInterface.(*m511.PublicKey)
@@ -19415,7 +19415,6 @@ Subcommands:
 			fmt.Printf("Curve: %s\n", publicKey.Curve.Params().Name)
 		} else if strings.ToUpper(*alg) == "E-521" {
 			publicKey := publicInterface.(*e521.PublicKey)
-			curve := publicKey.Curve
 			derBytes, err := publicKey.MarshalPKCS8PublicKey()
 			if err != nil {
 				log.Fatal(err)
@@ -19425,16 +19424,18 @@ Subcommands:
 				Bytes: derBytes,
 			}
 			public := pem.EncodeToMemory(block)
-			fmt.Printf(string(public))
+			fmt.Printf("%s", public)
 
-			fmt.Printf("Public-Key: (%v-bit)\n", curve.Params().BitSize)
-			compressed := curve.CompressPoint(publicKey.X, publicKey.Y)
+			fmt.Printf("Public-Key: (%v-bit)\n", 521)
 
+			compressed := e521.E521.CompressPoint(publicKey.X, publicKey.Y)
 			splitz := SplitSubN(hex.EncodeToString(compressed), 2)
+
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
 				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
 			}
-			fmt.Printf("Curve: %s\n", publicKey.Curve.Params().Name)
+
+			fmt.Printf("Curve: E-521\n")
 		} else if strings.ToUpper(*alg) == "M-511" {
 			publicKey := publicInterface.(*m511.PublicKey)
 			curve := publicKey.Curve
@@ -20143,26 +20144,25 @@ Subcommands:
 				log.Fatal(err)
 			}
 			pub := privKey.GetPublic()
-			curve := pub.Curve
 			derBytes, err := pub.MarshalPKCS8PublicKey()
 			if err != nil {
 				log.Fatal(err)
 			}
 			if *pkey == "modulus" {
-				fmt.Printf("Public.X=%X\n", pub.X)
-				fmt.Printf("Public.Y=%X\n", pub.Y)
+				fmt.Printf("Public.X=%X\n", pub.X.Bytes())
+				fmt.Printf("Public.Y=%X\n", pub.Y.Bytes())
 				os.Exit(0)
 			}
 			fmt.Printf(string(privPEM))
-			d := privKey.D.Bytes()
-
-			hexD := hex.EncodeToString(d)
-
+			
+			// Inverte os bytes de privKey.D (66 bytes)
+			hexD := hex.EncodeToString(privKey.D[:])
+			
 			if len(hexD) < 132 {
 				hexD = hexD + strings.Repeat("0", 132-len(hexD))
 			}
 
-			fmt.Printf("Private-Key: (%v-bit)\n", curve.Params().BitSize)
+			fmt.Printf("Private-Key: (%v-bit)\n", 521)
 			fmt.Printf("priv: \n")
 			splitz := SplitSubN(hexD, 2)
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
@@ -20171,7 +20171,7 @@ Subcommands:
 
 			publicKey := pub
 			fmt.Printf("pub: \n")
-			compressed := curve.CompressPoint(publicKey.X, publicKey.Y)
+			compressed := e521.E521.CompressPoint(publicKey.X, publicKey.Y)
 
 			splitz = SplitSubN(hex.EncodeToString(compressed), 2)
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
@@ -20185,7 +20185,7 @@ Subcommands:
 			if err != nil {
 				log.Fatal(err)
 			}
-			fmt.Printf("Curve: %s\n", publicKey.Curve.Params().Name)
+			fmt.Printf("Curve: %s\n", "E-521")
 			skid := sha3.Sum256(spki.SubjectPublicKey.Bytes)
 			fmt.Printf("\nKeyID: %x \n", skid[:20])
 		} else if strings.ToUpper(*alg) == "M-511" || strings.ToUpper(*alg) == "M511" {
@@ -20761,15 +20761,15 @@ Subcommands:
 			}
 
 			if *pkey == "modulus" {
-				fmt.Printf("Public.X=%X\n", certaPublicKey.X)
-				fmt.Printf("Public.Y=%X\n", certaPublicKey.Y)
+				fmt.Printf("Public.X=%X\n", certaPublicKey.X.Bytes())
+				fmt.Printf("Public.Y=%X\n", certaPublicKey.Y.Bytes())
 				os.Exit(0)
 			}
 
 			var buf2 bytes.Buffer
 			buf2.Grow(4096)
 
-			buf2.WriteString(fmt.Sprintf("Certificate:\n"))
+			buf2.WriteString("Certificate:\n")
 			buf2.WriteString(fmt.Sprintf("%4sData:\n", ""))
 			printVersion(certa.Version, &buf2)
 			buf2.WriteString(fmt.Sprintf("%8sSerial Number : %d (%X)\n", "", certa.SerialNumber, certa.SerialNumber))
@@ -20777,7 +20777,7 @@ Subcommands:
 			buf2.WriteString(fmt.Sprintf("%8sEmailAddresses: %s \n", "", certa.EmailAddresses))
 			buf2.WriteString(fmt.Sprintf("%8sIsCA          : %v \n", "", certa.IsCA))
 
-			buf2.WriteString(fmt.Sprintf("%8sCurve         : %s \n", "", certaPublicKey.Curve.Params().Name))
+			buf2.WriteString(fmt.Sprintf("%8sCurve         : E-521 \n", ""))
 
 			buf2.WriteString(fmt.Sprintf("%8sIssuer\n            ", ""))
 			printName(certa.Issuer.Names, &buf2)
@@ -20789,10 +20789,8 @@ Subcommands:
 			buf2.WriteString(fmt.Sprintf("%12sNot After : %s\n", "", certa.NotAfter.Format("Jan 2 15:04:05 2006 MST")))
 
 			buf2.WriteString(fmt.Sprintf("%8sPub\n", ""))
-			splitz := SplitSubN(hex.EncodeToString(certaPublicKey.Curve.CompressPoint(certaPublicKey.X, certaPublicKey.Y)), 2)
-			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
-				buf2.WriteString(fmt.Sprintf("            %-10s            \n", strings.ReplaceAll(chunk, " ", ":")))
-			}
+
+			buf2.WriteString(fmt.Sprintf("%12sPublic key: E-521 (%d-bit)\n", "", 521))
 
 			buf2.WriteString(fmt.Sprintf("%8sSubjectKeyId  : %x \n", "", certa.SubjectKeyId))
 			buf2.WriteString(fmt.Sprintf("%8sAuthorityKeyId: %x \n", "", certa.AuthorityKeyId))
@@ -20812,6 +20810,7 @@ Subcommands:
 			} else {
 				printSignature(certa.SignatureAlgorithm, certa.Signature, &buf2)
 			}
+
 			fmt.Print(buf2.String())
 
 			ok := time.Now().Before(certa.NotAfter)
@@ -26400,7 +26399,8 @@ func printKeyDetails(block *pem.Block) {
 		fmt.Fprintf(os.Stderr, "Tom (%v-bit)\n", publicKey.Curve.Params().BitSize)
 	case *e521.PublicKey:
 		publicKey := publicInterface.(*e521.PublicKey)
-		fmt.Fprintf(os.Stderr, "E-521 (%v-bit)\n", publicKey.Curve.Params().BitSize)
+		_ = publicKey
+		fmt.Fprintf(os.Stderr, "E-521 (%v-bit)\n", 521)
 	case *m511.PublicKey:
 		publicKey := publicInterface.(*m511.PublicKey)
 		fmt.Fprintf(os.Stderr, "M-511 (%v-bit)\n", publicKey.Curve.Params().BitSize)
