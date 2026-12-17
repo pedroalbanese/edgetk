@@ -209,7 +209,7 @@ func TestPkeyReadsEd521Certificate(t *testing.T) {
 	}
 
 	out, status := edgetk(t, "-pkey", "modulus", "-cert", itiV7)
-	if status != 0 || !strings.HasPrefix(out, "Public.X=23EDDDD643698636") || !strings.Contains(out, "\nPublic.Y=12CE0B0C0EEAC841") {
+	if status != 0 || !strings.HasPrefix(out, "Public.X=00023EDDDD643698") || !strings.Contains(out, "\nPublic.Y=012CE0B0C0EEAC84") {
 		t.Errorf("-pkey modulus: status %d\n%s", status, out)
 	}
 

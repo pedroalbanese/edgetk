@@ -11,7 +11,7 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/pedroalbanese/e521"
+	"github.com/pedroalbanese/e521/fiat"
 )
 
 // OID oficial do Ed521 conforme ITI/ICP-Brasil
