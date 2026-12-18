@@ -14,8 +14,8 @@ require (
 	github.com/pedroalbanese/IGE-go v0.0.0-20140730194654-752bc7fd80fb
 	github.com/pedroalbanese/anubis v0.0.1
 	github.com/pedroalbanese/bash v0.0.0-20240917213542-359ea9ed86ee
-	github.com/pedroalbanese/belt v0.0.0-20240917222837-2f97e6235d6c
-	github.com/pedroalbanese/bign v0.0.0-20240918155826-90ccb6b122b9
+	github.com/pedroalbanese/belt v0.0.0-20261213193217-b93ddb657f6f
+	github.com/pedroalbanese/bign v0.0.0-20261213143721-87f91e09e2bf
 	github.com/pedroalbanese/bip0340 v0.0.0-20250309175356-f4246d336869
 	github.com/pedroalbanese/bls12381 v0.0.8
 	github.com/pedroalbanese/bmw v0.0.0-20240608175405-99257887a774
@@ -36,7 +36,7 @@ require (
 	github.com/pedroalbanese/curupira2 v0.0.7
 	github.com/pedroalbanese/curve448 v0.0.0-20240514173232-895b1c6c93a1
 	github.com/pedroalbanese/e2 v0.0.0-20240325185507-eef2e0916dc5
-	github.com/pedroalbanese/e521 v0.1.3
+	github.com/pedroalbanese/e521 v0.1.5-beta
 	github.com/pedroalbanese/eax v0.0.0-20240629182935-b915af1b69bb
 	github.com/pedroalbanese/ecb v0.0.0-20220918174126-1a696b93ae2b
 	github.com/pedroalbanese/ecgdsa v0.0.0-20250309172633-1e9ac31fec97
