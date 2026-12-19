@@ -36,7 +36,7 @@ require (
 	github.com/pedroalbanese/curupira2 v0.0.7
 	github.com/pedroalbanese/curve448 v0.0.0-20240514173232-895b1c6c93a1
 	github.com/pedroalbanese/e2 v0.0.0-20240325185507-eef2e0916dc5
-	github.com/pedroalbanese/e521 v0.1.5-beta
+	github.com/pedroalbanese/e521 v0.1.5
 	github.com/pedroalbanese/eax v0.0.0-20240629182935-b915af1b69bb
 	github.com/pedroalbanese/ecb v0.0.0-20220918174126-1a696b93ae2b
 	github.com/pedroalbanese/ecgdsa v0.0.0-20250309172633-1e9ac31fec97
