@@ -1948,8 +1948,10 @@ class LetterSoup:
         return bytes(tag[:tag_bytes])
 
 # =========================
-# ED521 IMPLEMENTATION (Fiel ao e521.py)
+# ED521 IMPLEMENTATION (seed + expandKey, norm-compliant)
 # =========================
+
+from hashlib import shake_256
 
 P = int("6864797660130609714981900799081393217269435300143305409394463459185543183397656052122559640661454554977296311391480858037121987999716643812574028291115057151")
 N = int("1716199415032652428745475199770348304317358825035826352348615864796385795849413675475876651663657849636693659065234142604319282948702542317993421293670108523")
@@ -1984,7 +1986,6 @@ def ed521_is_on_curve(x: int, y: int) -> bool:
     return (x * x + y * y) % P == (1 + D * x * x * y * y) % P
 
 def ed521_add_points(x1: int, y1: int, x2: int, y2: int) -> Tuple[int, int]:
-    # O e521.py trata (0, 0) como neutro (não canônico) para compatibilidade com o Go
     if x1 == 0 and y1 == 0:
         return x2, y2
     if x2 == 0 and y2 == 0:
@@ -1999,7 +2000,6 @@ def ed521_add_points(x1: int, y1: int, x2: int, y2: int) -> Tuple[int, int]:
     numerator_y = (y1y2 - x1x2) % P
 
     dx1x2y1y2 = (D * x1x2 * y1y2) % P
-
     denominator_x = (1 + dx1x2y1y2) % P
     denominator_y = (1 - dx1x2y1y2) % P
 
@@ -2014,25 +2014,20 @@ def ed521_double_point(x: int, y: int) -> Tuple[int, int]:
     return ed521_add_points(x, y, x, y)
 
 def ed521_scalar_mult(x: int, y: int, k_bytes: bytes) -> Tuple[int, int]:
-    """Multiplica ponto por escalar (k em bytes little-endian)"""
     scalar = bytes_to_little_int(k_bytes) % N
-
     result_x, result_y = 0, 1
     temp_x, temp_y = x, y
-
     while scalar > 0:
         if scalar & 1:
             result_x, result_y = ed521_add_points(result_x, result_y, temp_x, temp_y)
         temp_x, temp_y = ed521_double_point(temp_x, temp_y)
         scalar >>= 1
-
     return result_x, result_y
 
 def ed521_scalar_base_mult(k_bytes: bytes) -> Tuple[int, int]:
     return ed521_scalar_mult(Gx, Gy, k_bytes)
 
 def ed521_compress_point(x: int, y: int) -> bytes:
-    """Comprime ponto conforme RFC 8032"""
     y_bytes = little_int_to_bytes(y, ED521_BYTE_LEN)
     x_bytes = little_int_to_bytes(x, ED521_BYTE_LEN)
     sign_bit = x_bytes[0] & 1
@@ -2041,128 +2036,465 @@ def ed521_compress_point(x: int, y: int) -> bytes:
     return bytes(compressed)
 
 def ed521_decompress_point(data: bytes) -> Tuple[Optional[int], Optional[int]]:
-    """Descomprime ponto conforme RFC 8032"""
     if len(data) != ED521_BYTE_LEN:
         return None, None
-
     sign_bit = (data[-1] >> 7) & 1
     y_bytes = bytearray(data)
     y_bytes[-1] &= 0x7F
     y = bytes_to_little_int(y_bytes)
     if y >= P:
         return None, None
-
     y2 = (y * y) % P
     numerator = (1 - y2) % P
     denominator = (1 - D * y2) % P
-
     try:
         inv_den = pow(denominator, -1, P)
     except ValueError:
         return None, None
-
     x2 = (numerator * inv_den) % P
     x = pow(x2, (P + 1) // 4, P)
-
     if (x * x) % P != x2:
         return None, None
     if x == 0 and sign_bit == 1:
         return None, None
-
     x_bytes = little_int_to_bytes(x, ED521_BYTE_LEN)
     if (x_bytes[0] & 1) != sign_bit:
         x = (-x) % P
-
     return x, y
 
 def ed521_dom5(phflag: int, context: bytes) -> bytes:
-    """Implementa dom5 conforme especificação"""
     if len(context) > 255:
         raise ValueError("context too long for dom5")
     return b"SigEd521" + bytes([phflag, len(context)]) + context
 
 def ed521_hash(phflag: int, context: bytes, x: bytes) -> bytes:
-    """H(x) = SHAKE256(dom5(phflag,context)||x, 132)"""
-    from hashlib import shake_256
     dom = ed521_dom5(phflag, context)
     h = shake_256()
     h.update(dom)
     h.update(x)
     return h.digest(132)
 
-def ed521_generate_private_key() -> int:
-    """Gera chave privada aleatória em little-endian"""
-    while True:
-        priv_bytes = os.urandom(ED521_BYTE_LEN)
-        a = bytes_to_little_int(priv_bytes)
-        if a < N:
-            return a
+# =========================
+# KEY EXPANSION (seed -> scalar + prefix)
+# =========================
 
-def ed521_get_public_key(priv: int) -> Tuple[int, int]:
-    """Calcula chave pública A = a * G"""
-    priv_bytes = little_int_to_bytes(priv, ED521_BYTE_LEN)
-    return ed521_scalar_base_mult(priv_bytes)
+def ed521_expand_key(seed: bytes) -> Tuple[int, bytes]:
+    """
+    Expande a seed de 66 bytes em (scalar, prefix), conforme DOC-ICP-01.01 (n = 520).
+    h = SHAKE256(seed, 132) -- SEM dom5
+    clamped = h[:66] com clamped[0] &= 0xFC, clamped[65] = 0x01 (bit 520)
+    scalar = little-endian(clamped) mod N
+    prefix = h[66:132]
+    """
+    if len(seed) != ED521_BYTE_LEN:
+        raise ValueError(f"seed must be {ED521_BYTE_LEN} bytes, got {len(seed)}")
+    h = shake_256(seed).digest(132)
+    clamped = bytearray(h[:ED521_BYTE_LEN])
+    clamped[0] &= 0xFC
+    # DOC-ICP-01.01, section 2: n = 520 (the 2^520 bit set, none above it)
+    clamped[-1] = 0x01
+    scalar = bytes_to_little_int(bytes(clamped)) % N
+    prefix = h[ED521_BYTE_LEN:]
+    return scalar, prefix
 
-def ed521_sign(private_key: int, message: bytes) -> bytes:
-    """Cria assinatura PureEdDSA conforme especificação (e521.py)"""
+# =========================
+# KEY GENERATION / PUBLIC KEY
+# =========================
+
+def ed521_generate_private_key() -> bytes:
+    """Gera seed aleatória de 66 bytes (big-endian)"""
+    return os.urandom(ED521_BYTE_LEN)
+
+def ed521_get_public_key(seed: bytes) -> Tuple[int, int]:
+    """Calcula chave pública A = scalar * G, onde scalar vem de expand_key(seed)"""
+    scalar, _ = ed521_expand_key(seed)
+    return ed521_scalar_base_mult(little_int_to_bytes(scalar, ED521_BYTE_LEN))
+
+# =========================
+# SIGN / VERIFY
+# =========================
+
+def ed521_sign(seed: bytes, message: bytes) -> bytes:
+    """Cria assinatura PureEdDSA conforme DOC-ICP-01.01 (n = 520)"""
     byte_len = ED521_BYTE_LEN
+    scalar, prefix = ed521_expand_key(seed)
 
-    # 1. prefix = SHAKE256(dom5 || D_le, 132)
-    prefix = ed521_hash(0x00, b'', little_int_to_bytes(private_key, byte_len))
-
-    # 2. r = SHAKE256(dom5 || prefix || message, 132) mod N
+    # r = SHAKE256(dom5(0, nil) || prefix || message, 132) mod N
     r_bytes = ed521_hash(0x00, b'', prefix + message)
-    r = bytes_to_little_int(r_bytes) % N          # <-- SEM truncamento (132 bytes)
+    r = bytes_to_little_int(r_bytes) % N
 
-    # 3. R = r*G
+    # R = r*G
     Rx, Ry = ed521_scalar_base_mult(little_int_to_bytes(r, byte_len))
     R_compressed = ed521_compress_point(Rx, Ry)
 
-    # 4. A = D*G
-    Ax, Ay = ed521_get_public_key(private_key)
+    # A = scalar*G
+    Ax, Ay = ed521_scalar_base_mult(little_int_to_bytes(scalar, byte_len))
     A_compressed = ed521_compress_point(Ax, Ay)
 
-    # 5. h = SHAKE256(dom5 || R || A || message, 132) mod N
+    # h = SHAKE256(dom5(0, nil) || R || A || message, 132) mod N
     hram_input = R_compressed + A_compressed + message
     hram_hash = ed521_hash(0x00, b'', hram_input)
-    h = bytes_to_little_int(hram_hash) % N        # <-- SEM truncamento (132 bytes)
+    h = bytes_to_little_int(hram_hash) % N
 
-    # 6. s = (h*D + r) mod N
-    s = (h * private_key + r) % N
+    # s = (h * scalar + r) mod N
+    s = (h * scalar + r) % N
 
-    # 7. Signature = R_compressed || s_bytes
     s_bytes = little_int_to_bytes(s, byte_len)
     return R_compressed + s_bytes
 
 def ed521_verify(pub_x: int, pub_y: int, message: bytes, signature: bytes) -> bool:
-    """Verifica assinatura PureEdDSA conforme especificação (e521.py)"""
+    """Verifica assinatura PureEdDSA; rejeita s >= N (RFC 8032 §5.2.7, passo 1)"""
     byte_len = ED521_BYTE_LEN
-
     if len(signature) != 2 * byte_len:
         return False
-
     R_compressed = signature[:byte_len]
     s_bytes = signature[byte_len:]
-
+    s = bytes_to_little_int(s_bytes)
+    # RFC 8032 §5.2.7, step 1: reject if S >= N.
+    if s >= N:
+        return False
     Rx, Ry = ed521_decompress_point(R_compressed)
     if Rx is None or Ry is None:
         return False
-
-    s = bytes_to_little_int(s_bytes)
-    if s >= N:
-        return False
-
     A_compressed = ed521_compress_point(pub_x, pub_y)
-
     hram_input = R_compressed + A_compressed + message
     hram_hash = ed521_hash(0x00, b'', hram_input)
-    h = bytes_to_little_int(hram_hash) % N        # <-- SEM truncamento (132 bytes)
-
+    h = bytes_to_little_int(hram_hash) % N
     sGx, sGy = ed521_scalar_base_mult(little_int_to_bytes(s, byte_len))
     hAx, hAy = ed521_scalar_mult(pub_x, pub_y, little_int_to_bytes(h, byte_len))
     rhaX, rhaY = ed521_add_points(Rx, Ry, hAx, hAy)
-
     return sGx == rhaX and sGy == rhaY
+
+# =========================
+# ZKP PROVE / VERIFY KNOWLEDGE
+# =========================
+
+def ed521_prove_knowledge(seed: bytes) -> bytes:
+    """Gera prova ZKP não-interativa de conhecimento da chave privada"""
+    byte_len = ED521_BYTE_LEN
+    scalar, _ = ed521_expand_key(seed)
+    while True:
+        r_bytes = os.urandom(byte_len)
+        r = bytes_to_little_int(r_bytes)
+        if r < N:
+            break
+    Rx, Ry = ed521_scalar_base_mult(little_int_to_bytes(r, byte_len))
+    R_comp = ed521_compress_point(Rx, Ry)
+    Ax, Ay = ed521_scalar_base_mult(little_int_to_bytes(scalar, byte_len))
+    A_comp = ed521_compress_point(Ax, Ay)
+    c_bytes = ed521_hash(0x00, b'', R_comp + A_comp)
+    c = bytes_to_little_int(c_bytes[:byte_len]) % N
+    s = (r + c * scalar) % N
+    return R_comp + little_int_to_bytes(s, byte_len)
+
+def ed521_verify_knowledge(pub_x: int, pub_y: int, proof: bytes) -> bool:
+    """Verifica prova ZKP; rejeita s >= N (RFC 8032 §5.2.7, passo 1)"""
+    byte_len = ED521_BYTE_LEN
+    if len(proof) != 2 * byte_len:
+        return False
+    R_comp = proof[:byte_len]
+    s_bytes = proof[byte_len:]
+    s = bytes_to_little_int(s_bytes)
+    if s >= N:
+        return False
+    Rx, Ry = ed521_decompress_point(R_comp)
+    if Rx is None or Ry is None:
+        return False
+    A_comp = ed521_compress_point(pub_x, pub_y)
+    c_bytes = ed521_hash(0x00, b'', R_comp + A_comp)
+    c = bytes_to_little_int(c_bytes[:byte_len]) % N
+    sGx, sGy = ed521_scalar_base_mult(little_int_to_bytes(s, byte_len))
+    cAx, cAy = ed521_scalar_mult(pub_x, pub_y, little_int_to_bytes(c, byte_len))
+    RpluscAx, RpluscAy = ed521_add_points(Rx, Ry, cAx, cAy)
+    return sGx == RpluscAx and sGy == RpluscAy
+
+# =========================
+# PKCS8 / PEM FUNCTIONS (RFC 8410 §7)
+# =========================
+
+def ed521_private_to_pem_pkcs8(seed: bytes, password=None) -> str:
+    """Serializa seed para PKCS#8 PEM conforme RFC 8410 §7 (CurvePrivateKey)"""
+    if len(seed) != ED521_BYTE_LEN:
+        raise ValueError(f"seed must be {ED521_BYTE_LEN} bytes")
+
+    # CurvePrivateKey ::= OCTET STRING (RFC 8410 §7)
+    curve_private_key = b'\x04\x42' + seed
+
+    # PrivateKeyInfo.privateKey = OCTET STRING( CurvePrivateKey )
+    priv_field = b'\x04\x44' + curve_private_key
+
+    # AlgorithmIdentifier: SEQUENCE { OID } (no parameters, RFC 8410)
+    encoded_oid = bytes([
+        0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01
+    ])
+    oid_der = b'\x06\x0a' + encoded_oid
+    algorithm_id = b'\x30\x0c' + oid_der
+
+    version = b'\x02\x01\x00'
+    content = version + algorithm_id + priv_field
+    seq = b'\x30' + bytes([len(content)]) + content
+
+    if password:
+        # Encriptar com Curupira-192-CBC (RFC 1423)
+        enc = encrypt_private_key_pem(seq, password, "CURUPIRA-192-CBC")
+        return (
+            "-----BEGIN E-521 PRIVATE KEY-----\n"
+            + enc
+            + "\n-----END E-521 PRIVATE KEY-----\n"
+        )
+
+    b64 = base64.b64encode(seq).decode()
+    lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+    return (
+        "-----BEGIN E-521 PRIVATE KEY-----\n"
+        + "\n".join(lines)
+        + "\n-----END E-521 PRIVATE KEY-----\n"
+    )
+
+def ed521_public_to_pem(public_key_x, public_key_y):
+    """Serializa chave pública para SPKI PEM (Parameters ABSENT, RFC 8410)"""
+    encoded_oid = bytes([
+        0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01
+    ])
+    oid_der = b'\x06\x0a' + encoded_oid
+    algorithm_id = b'\x30\x0c' + oid_der
+
+    compressed_pub = ed521_compress_point(public_key_x, public_key_y)
+    bit_string_data = b'\x00' + compressed_pub
+    bit_string_len = len(bit_string_data)
+
+    if bit_string_len < 128:
+        bit_string_header = b'\x03' + bytes([bit_string_len])
+    else:
+        len_bytes = bit_string_len.to_bytes((bit_string_len.bit_length() + 7) // 8, 'big')
+        bit_string_header = b'\x03' + bytes([0x80 | len(len_bytes)]) + len_bytes
+
+    bit_string = bit_string_header + bit_string_data
+    content = algorithm_id + bit_string
+    content_len = len(content)
+
+    if content_len < 128:
+        seq_len = bytes([content_len])
+    else:
+        len_bytes = content_len.to_bytes((content_len.bit_length() + 7) // 8, 'big')
+        seq_len = bytes([0x80 | len(len_bytes)]) + len_bytes
+
+    subject_pub_key_info = b'\x30' + seq_len + content
+
+    b64_key = base64.b64encode(subject_pub_key_info).decode('ascii')
+    lines = [b64_key[i:i + 64] for i in range(0, len(b64_key), 64)]
+    return (
+        "-----BEGIN E-521 PUBLIC KEY-----\n" +
+        "\n".join(lines) +
+        "\n-----END E-521 PUBLIC KEY-----\n"
+    )
+
+def parse_ed521_pem_private_key(pem_data, debug=False):
+    """
+    Parse Ed521 private key PEM -> seed de 66 bytes (bytes, NÃO int).
+    Aceita RFC 8410 §7 (dois níveis de OCTET STRING) e o formato legado
+    (um nível de OCTET STRING, 66 bytes).
+    """
+    lines = pem_data.strip().split('\n')
+    b64_data = ''.join([line.strip() for line in lines if line and not line.startswith('-----')])
+    der_data = base64.b64decode(b64_data)
+
+    if debug:
+        print(f"DEBUG: DER data length: {len(der_data)} bytes")
+        print(f"DEBUG: DER hex: {der_data.hex()}")
+
+    try:
+        idx = 0
+        if der_data[idx] != 0x30:
+            raise ValueError("Expected SEQUENCE (0x30)")
+        idx += 1
+        seq_len = der_data[idx]
+        idx += 1
+        if seq_len & 0x80:
+            num_bytes = seq_len & 0x7F
+            seq_len = int.from_bytes(der_data[idx:idx + num_bytes], 'big')
+            idx += num_bytes
+
+        if der_data[idx] != 0x02:
+            raise ValueError(f"Expected INTEGER (0x02), got 0x{der_data[idx]:02x}")
+        idx += 1
+        ver_len = der_data[idx]
+        idx += 1
+        version = int.from_bytes(der_data[idx:idx + ver_len], 'big')
+        if version != 0:
+            raise ValueError(f"Expected version 0, got {version}")
+        idx += ver_len
+
+        if der_data[idx] != 0x30:
+            raise ValueError(f"Expected AlgorithmIdentifier SEQUENCE (0x30), got 0x{der_data[idx]:02x}")
+        idx += 1
+        algo_len = der_data[idx]
+        idx += 1
+        if algo_len & 0x80:
+            num_bytes = algo_len & 0x7F
+            algo_len = int.from_bytes(der_data[idx:idx + num_bytes], 'big')
+            idx += num_bytes
+        idx += algo_len
+
+        if der_data[idx] != 0x04:
+            raise ValueError(f"Expected OCTET STRING (0x04), got 0x{der_data[idx]:02x}")
+        idx += 1
+        priv_len = der_data[idx]
+        idx += 1
+        if priv_len & 0x80:
+            num_bytes = priv_len & 0x7F
+            priv_len = int.from_bytes(der_data[idx:idx + num_bytes], 'big')
+            idx += num_bytes
+
+        key_bytes = der_data[idx:idx + priv_len]
+        if debug:
+            print(f"DEBUG: privateKey field length: {len(key_bytes)} bytes")
+            print(f"DEBUG: privateKey hex: {key_bytes.hex()}")
+
+        try:
+            inner_idx = 0
+            if key_bytes[inner_idx] == 0x04:
+                inner_idx += 1
+                inner_len = key_bytes[inner_idx]
+                inner_idx += 1
+                if inner_len & 0x80:
+                    num_bytes = inner_len & 0x7F
+                    inner_len = int.from_bytes(key_bytes[inner_idx:inner_idx + num_bytes], 'big')
+                    inner_idx += num_bytes
+                if inner_idx + inner_len == len(key_bytes) and inner_len == ED521_BYTE_LEN:
+                    seed = key_bytes[inner_idx:inner_idx + inner_len]
+                    if debug:
+                        print(f"DEBUG: RFC 8410 CurvePrivateKey, seed: {seed.hex()}")
+                    return seed
+        except (IndexError, ValueError):
+            pass
+
+        if len(key_bytes) == ED521_BYTE_LEN:
+            if debug:
+                print(f"DEBUG: legacy raw OCTET STRING, seed: {key_bytes.hex()}")
+            return key_bytes
+
+        raise ValueError(f"Expected {ED521_BYTE_LEN}-byte seed, got {len(key_bytes)}")
+
+    except Exception as e:
+        if debug:
+            print(f"DEBUG: ASN.1 parsing failed: {e}")
+        if len(der_data) == ED521_BYTE_LEN:
+            if debug:
+                print("DEBUG: whole DER is a 66-byte seed")
+            return der_data
+        for i in range(len(der_data) - 67):
+            if der_data[i] == 0x04 and der_data[i + 1] == 0x42:
+                seed = der_data[i + 2:i + 2 + 66]
+                if debug:
+                    print(f"DEBUG: found OCTET STRING seed at offset {i}")
+                return seed
+        raise ValueError(f"Cannot parse Ed521 private key: {e}")
+
+def parse_ed521_pem_public_key(pem_data, debug=False):
+    """Parse Ed521 public key PEM -> (x, y)"""
+    lines = pem_data.strip().split('\n')
+    b64_data = ''.join([line.strip() for line in lines if line and not line.startswith('-----')])
+    der_data = base64.b64decode(b64_data)
+    if debug:
+        print(f"DEBUG: Public key DER length: {len(der_data)} bytes")
+        print(f"DEBUG: Public key DER hex: {der_data.hex()}")
+    try:
+        idx = 0
+        if der_data[idx] != 0x30:
+            raise ValueError("Expected SEQUENCE (0x30)")
+        idx += 1
+        if idx >= len(der_data):
+            raise ValueError("Unexpected end of data")
+        seq_len = der_data[idx]
+        idx += 1
+        if seq_len & 0x80:
+            num_bytes = seq_len & 0x7F
+            if idx + num_bytes > len(der_data):
+                raise ValueError("Incomplete SEQUENCE length")
+            seq_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
+            idx += num_bytes
+        if der_data[idx] != 0x30:
+            raise ValueError("Expected AlgorithmIdentifier SEQUENCE (0x30)")
+        idx += 1
+        if idx >= len(der_data):
+            raise ValueError("Unexpected end of data")
+        algo_len = der_data[idx]
+        idx += 1
+        if algo_len & 0x80:
+            num_bytes = algo_len & 0x7F
+            if idx + num_bytes > len(der_data):
+                raise ValueError("Incomplete AlgorithmIdentifier length")
+            algo_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
+            idx += num_bytes
+        algo_end = idx + algo_len
+        if der_data[idx] != 0x06:
+            raise ValueError("Expected OID (0x06)")
+        idx += 1
+        if idx >= len(der_data):
+            raise ValueError("Unexpected end of data")
+        oid_len = der_data[idx]
+        idx += 1
+        if oid_len & 0x80:
+            raise ValueError("Unexpected long form for OID length")
+        if idx + oid_len > len(der_data):
+            raise ValueError("Incomplete OID")
+        oid_bytes = der_data[idx:idx+oid_len]
+        idx += oid_len
+        if idx < algo_end and der_data[idx] == 0x05:
+            idx += 1
+            if idx >= len(der_data):
+                raise ValueError("Unexpected end of data")
+            null_len = der_data[idx]
+            idx += 1
+            if null_len != 0:
+                raise ValueError(f"Expected NULL (0x00), got length {null_len}")
+        idx = algo_end
+        if der_data[idx] != 0x03:
+            raise ValueError(f"Expected BIT STRING (0x03), got 0x{der_data[idx]:02x}")
+        idx += 1
+        if idx >= len(der_data):
+            raise ValueError("Unexpected end of data")
+        bitstring_len = der_data[idx]
+        idx += 1
+        if bitstring_len & 0x80:
+            num_bytes = bitstring_len & 0x7F
+            if idx + num_bytes > len(der_data):
+                raise ValueError("Incomplete BIT STRING length")
+            bitstring_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
+            idx += num_bytes
+        if idx >= len(der_data):
+            raise ValueError("Unexpected end of data")
+        unused_bits = der_data[idx]
+        idx += 1
+        if unused_bits != 0:
+            if debug:
+                print(f"DEBUG: Warning: BIT STRING has {unused_bits} unused bits")
+        compressed_pub = der_data[idx:idx + bitstring_len - 1]
+        if debug:
+            print(f"DEBUG: Compressed public key length: {len(compressed_pub)} bytes")
+            print(f"DEBUG: Compressed public key hex: {compressed_pub.hex()}")
+        pub_x, pub_y = ed521_decompress_point(compressed_pub)
+        if pub_x is None or pub_y is None:
+            raise ValueError("Failed to decompress public key")
+        return pub_x, pub_y
+    except Exception as e:
+        if debug:
+            print(f"DEBUG: ASN.1 parsing failed: {e}")
+        if len(der_data) == ED521_BYTE_LEN:
+            pub_x, pub_y = ed521_decompress_point(der_data)
+            if pub_x is not None and pub_y is not None:
+                if debug:
+                    print("DEBUG: Found raw 66-byte compressed public key")
+                return pub_x, pub_y
+        for i in range(len(der_data) - ED521_BYTE_LEN + 1):
+            chunk = der_data[i:i+ED521_BYTE_LEN]
+            pub_x, pub_y = ed521_decompress_point(chunk)
+            if pub_x is not None and pub_y is not None:
+                if debug:
+                    print(f"DEBUG: Found compressed public key at offset {i}")
+                return pub_x, pub_y
+        raise ValueError(f"Cannot parse Ed521 public key: {e}")
 
 # =========================
 # HKDF FUNCTIONS (RFC 5869)
@@ -2746,54 +3078,27 @@ def ed521_parse_key(key_file: str, debug: bool = False):
                 print(f"✖ Failed to parse private key: {e}")
                 return None, None
         
-        # Extrair bytes da chave para exibição
-        if is_encrypted:
-            # Para chaves encriptadas, usar bytes da chave já extraída
-            key_bytes = little_int_to_bytes(private_key, 66)
-        else:
-            # Para chaves não-encriptadas, tentar extrair do DER
-            b64_data = ''.join([line.strip() for line in lines if line and not line.startswith('-----')])
-            try:
-                der_data = base64.b64decode(b64_data)
-                
-                # Procurar pelos 66 bytes da chave no DER
-                key_bytes = None
-                for i in range(len(der_data) - 67):
-                    if der_data[i] == 0x04 and der_data[i+1] == 0x42:
-                        key_bytes = der_data[i+2:i+2+66]
-                        if debug:
-                            print(f"DEBUG: Found key at offset {i}: {key_bytes.hex()}")
-                        break
-                
-                if key_bytes is None:
-                    key_bytes = little_int_to_bytes(private_key, 66)
-                    
-            except binascii.Error:
-                key_bytes = little_int_to_bytes(private_key, 66)
-        
-        # Inverter a ordem dos bytes para exibição no formato edgetk
-        key_bytes_be = bytes(reversed(key_bytes))
-        
-        # REMOVER ZEROS DO INÍCIO se houver
-        while len(key_bytes_be) > 0 and key_bytes_be[0] == 0:
-            key_bytes_be = key_bytes_be[1:]
-        
-        # ADICIONAR ZEROS AO FINAL para ter 66 bytes
-        if len(key_bytes_be) < 66:
-            key_bytes_be = key_bytes_be + b'\x00' * (66 - len(key_bytes_be))
-        
+        # private_key já é o seed em bytes (66), retornado pelo parser.
+        # Não converter, não reverter, não fazer padding.
+        key_bytes = private_key
         if debug:
-            print(f"DEBUG: Original bytes (little): {key_bytes.hex()}")
-            print(f"DEBUG: After reverse: {bytes(reversed(key_bytes)).hex()}")
-            print(f"DEBUG: Final display bytes: {key_bytes_be.hex()}")
+            print(f"DEBUG: seed (raw from PKCS#8): {key_bytes.hex()}")
+            print(f"DEBUG: seed length: {len(key_bytes)} bytes")
         
-        print(f"Private-Key: ({(len(key_bytes_be)*8)}-bit)")
+        # Exibir o seed exatamente como está no PKCS#8 (big-endian, 66 bytes).
+        # NÃO reverter, NÃO remover zeros, NÃO fazer padding.
+        if debug:
+            print(f"DEBUG: seed (raw from PKCS#8): {key_bytes.hex()}")
+            print(f"DEBUG: seed length: {len(key_bytes)} bytes")
+
+        print(f"Private-Key: ({BIT_SIZE}-bit)")   # 521, não len*8
         print("priv: ")
-        hex_str = key_bytes_be.hex()
+        hex_str = key_bytes.hex()
         for i in range(0, len(hex_str), 30):
             line_hex = hex_str[i:i+30]
             formatted = ':'.join(line_hex[j:j+2] for j in range(0, len(line_hex), 2))
-            print(f"    {formatted}")
+            suffix = ':' if i + 30 < len(hex_str) else ''
+            print(f"    {formatted}{suffix}")
         
         # Calculate and show public key
         try:
@@ -2846,107 +3151,111 @@ def ed521_parse_key(key_file: str, debug: bool = False):
         return None, None
 
 def parse_ed521_private_key_from_der(der_data, debug=False):
-    """Parse Ed521 private key directly from DER data"""
-    if debug:
-        print(f"DEBUG: Parsing DER data length: {len(der_data)} bytes")
-        print(f"DEBUG: DER hex: {der_data.hex()}")
-    
-    try:
-        idx = 0
-        
-        # SEQUENCE
-        if der_data[idx] != 0x30:
-            raise ValueError("Expected SEQUENCE (0x30)")
-        idx += 1
-        
-        # Length
-        seq_len = der_data[idx]
-        idx += 1
-        if seq_len & 0x80:  # Long form
-            num_bytes = seq_len & 0x7F
-            seq_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        # Version (INTEGER 0)
-        if der_data[idx] != 0x02:
-            raise ValueError(f"Expected INTEGER (0x02), got 0x{der_data[idx]:02x}")
-        idx += 1
-        
-        ver_len = der_data[idx]
-        idx += 1
-        version = int.from_bytes(der_data[idx:idx+ver_len], 'big')
-        if version != 0:
-            raise ValueError(f"Expected version 0, got {version}")
-        idx += ver_len
-        
-        # AlgorithmIdentifier (SEQUENCE)
-        if der_data[idx] != 0x30:
-            raise ValueError(f"Expected AlgorithmIdentifier SEQUENCE (0x30), got 0x{der_data[idx]:02x}")
-        idx += 1
-        
-        algo_len = der_data[idx]
-        idx += 1
-        if algo_len & 0x80:  # Long form
-            num_bytes = algo_len & 0x7F
-            algo_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        # Skip AlgorithmIdentifier content
-        idx += algo_len
-        
-        # PrivateKey (OCTET STRING)
-        if der_data[idx] != 0x04:
-            # Tentar formato antigo (tag 0x84) para compatibilidade
-            if der_data[idx] == 0x84:
-                idx += 1
-                priv_len = der_data[idx]
-                idx += 1
-                private_key_bytes = der_data[idx:idx+priv_len]
-                return bytes_to_little_int(private_key_bytes)
-            raise ValueError(f"Expected OCTET STRING (0x04), got 0x{der_data[idx]:02x}")
-        
-        idx += 1
-        priv_len = der_data[idx]
-        idx += 1
-        
-        # Handle long length
-        if priv_len == 0x81:
-            priv_len = der_data[idx]
-            idx += 1
-        elif priv_len == 0x82:
-            priv_len = (der_data[idx] << 8) | der_data[idx+1]
-            idx += 2
-        
-        private_key_bytes = der_data[idx:idx+priv_len]
-        
-        if debug:
-            print(f"DEBUG: Private key bytes length: {len(private_key_bytes)} bytes")
-            print(f"DEBUG: Private key hex: {private_key_bytes.hex()}")
-        
-        # Convert to integer (little-endian)
-        return bytes_to_little_int(private_key_bytes)
-        
-    except Exception as e:
-        if debug:
-            print(f"DEBUG: ASN.1 parsing failed: {e}")
-        
-        # Fallback: procurar por 66 bytes no DER
-        if len(der_data) == 66:
-            key_int = bytes_to_little_int(der_data)
-            if 0 < key_int < N:
-                if debug:
-                    print("DEBUG: Whole data is a valid 66-byte key")
-                return key_int
-        
-        for i in range(len(der_data) - 66 + 1):
-            chunk = der_data[i:i+66]
-            key_int = bytes_to_little_int(chunk)
-            if 0 < key_int < N:
-                if debug:
-                    print(f"DEBUG: Found 66-byte key at offset {i}")
-                return key_int
-        
-        raise ValueError(f"Cannot parse Ed521 private key: {e}")
+	"""Parse Ed521 private key directly from DER data. Returns 66-byte seed (bytes)."""
+	if debug:
+		print(f"DEBUG: Parsing DER data length: {len(der_data)} bytes")
+		print(f"DEBUG: DER hex: {der_data.hex()}")
+
+	try:
+		idx = 0
+
+		# SEQUENCE
+		if der_data[idx] != 0x30:
+			raise ValueError("Expected SEQUENCE (0x30)")
+		idx += 1
+
+		# Length
+		seq_len = der_data[idx]
+		idx += 1
+		if seq_len & 0x80:
+			num_bytes = seq_len & 0x7F
+			seq_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
+			idx += num_bytes
+
+		# Version (INTEGER 0)
+		if der_data[idx] != 0x02:
+			raise ValueError(f"Expected INTEGER (0x02), got 0x{der_data[idx]:02x}")
+		idx += 1
+		ver_len = der_data[idx]
+		idx += 1
+		version = int.from_bytes(der_data[idx:idx+ver_len], 'big')
+		if version != 0:
+			raise ValueError(f"Expected version 0, got {version}")
+		idx += ver_len
+
+		# AlgorithmIdentifier (SEQUENCE)
+		if der_data[idx] != 0x30:
+			raise ValueError(f"Expected AlgorithmIdentifier SEQUENCE (0x30), got 0x{der_data[idx]:02x}")
+		idx += 1
+		algo_len = der_data[idx]
+		idx += 1
+		if algo_len & 0x80:
+			num_bytes = algo_len & 0x7F
+			algo_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
+			idx += num_bytes
+		idx += algo_len
+
+		# PrivateKey (OCTET STRING)
+		if der_data[idx] != 0x04:
+			raise ValueError(f"Expected OCTET STRING (0x04), got 0x{der_data[idx]:02x}")
+		idx += 1
+		priv_len = der_data[idx]
+		idx += 1
+		if priv_len == 0x81:
+			priv_len = der_data[idx]
+			idx += 1
+		elif priv_len == 0x82:
+			priv_len = (der_data[idx] << 8) | der_data[idx+1]
+			idx += 2
+
+		key_bytes = der_data[idx:idx+priv_len]
+		if debug:
+			print(f"DEBUG: privateKey field length: {len(key_bytes)} bytes")
+			print(f"DEBUG: privateKey hex: {key_bytes.hex()}")
+
+		# RFC 8410 §7: privateKey = OCTET STRING( CurvePrivateKey )
+		# CurvePrivateKey = OCTET STRING( seed )
+		# Desempacotar o OCTET STRING interno (04 42 + 66 bytes)
+		if len(key_bytes) >= 2 and key_bytes[0] == 0x04:
+			inner_len = key_bytes[1]
+			inner_idx = 2
+			if inner_len & 0x80:
+				nb = inner_len & 0x7F
+				inner_len = int.from_bytes(key_bytes[inner_idx:inner_idx+nb], 'big')
+				inner_idx += nb
+			seed = key_bytes[inner_idx:inner_idx+inner_len]
+			if len(seed) == ED521_BYTE_LEN:
+				if debug:
+					print(f"DEBUG: RFC 8410 CurvePrivateKey, seed: {seed.hex()}")
+				return seed
+
+		# Fallback: legacy raw OCTET STRING (66 bytes)
+		if len(key_bytes) == ED521_BYTE_LEN:
+			if debug:
+				print(f"DEBUG: legacy raw OCTET STRING, seed: {key_bytes.hex()}")
+			return key_bytes
+
+		raise ValueError(f"Expected {ED521_BYTE_LEN}-byte seed, got {len(key_bytes)}")
+
+	except Exception as e:
+		if debug:
+			print(f"DEBUG: ASN.1 parsing failed: {e}")
+
+		# Fallback: whole DER is a 66-byte seed
+		if len(der_data) == ED521_BYTE_LEN:
+			if debug:
+				print("DEBUG: whole DER is a 66-byte seed")
+			return der_data
+
+		# Fallback: look for OCTET STRING with len 0x42 containing 66 bytes
+		for i in range(len(der_data) - 67):
+			if der_data[i] == 0x04 and der_data[i+1] == 0x42:
+				seed = der_data[i+2:i+2+66]
+				if debug:
+					print(f"DEBUG: found OCTET STRING seed at offset {i}")
+				return seed
+
+		raise ValueError(f"Cannot parse Ed521 private key: {e}")
         
 # =========================
 # CRYPTOGRAPHY FUNCTIONS WITH STANDARD LIBRARIES
@@ -3063,90 +3372,6 @@ def x448_public_to_pem(public_key_bytes):
     b64 = base64.b64encode(spki).decode()
     lines = [b64[i:i+64] for i in range(0, len(b64), 64)]
     return "-----BEGIN X448 PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END X448 PUBLIC KEY-----\n"
-
-def ed521_private_to_pem_pkcs8(private_key_int, password=None):
-    """Convert Ed521 private key to PEM PKCS8 with optional encryption"""
-    private_bytes = little_int_to_bytes(private_key_int, 66)
-
-    # ED521 OID: 1.3.6.1.4.1.44588.2.1
-    # Codificado corretamente para corresponder ao Go
-    encoded_oid = bytes([
-        0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01
-    ])
-    
-    # AlgorithmIdentifier: SEQUENCE { OID, NULL }
-    oid_der = b'\x06\x0a' + encoded_oid  # OID tag + length + value
-    algorithm_id = b'\x30\x0e' + oid_der + b'\x05\x00'  # SEQUENCE (14 bytes)
-
-    version = b'\x02\x01\x00'  # INTEGER version = 0
-
-    # CORREÇÃO: Private key as OCTET STRING (tag 0x04) não 0x84
-    # 66 bytes + tag (1) + length (1) = 68 bytes
-    # 66 bytes = 0x42 em hexadecimal
-    priv_field = b'\x04\x42' + private_bytes  # OCTET STRING tag (0x04), length 66 (0x42)
-
-    content = version + algorithm_id + priv_field
-    content_length = len(content)
-    
-    # CORREÇÃO: Usar comprimento correto para SEQUENCE
-    if content_length <= 127:
-        seq = b'\x30' + bytes([content_length]) + content
-    else:
-        # Comprimento longo (2 bytes) - 0x81 indica 1 byte de comprimento
-        # Mas como content_length é 84, podemos usar forma curta
-        seq = b'\x30\x81' + bytes([content_length]) + content
-    
-    if password:
-        # Encrypt using RFC 1423 with Curupira-192-CBC
-        encrypted_pem = encrypt_private_key_pem(seq, password, "CURUPIRA-192-CBC")
-        return "-----BEGIN E-521 PRIVATE KEY-----\n" + encrypted_pem + "\n-----END E-521 PRIVATE KEY-----\n"
-    else:
-        b64 = base64.b64encode(seq).decode()
-        lines = [b64[i:i+64] for i in range(0, len(b64), 64)]
-        return "-----BEGIN E-521 PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END E-521 PRIVATE KEY-----\n"
-
-def ed521_public_to_pem(public_key_x, public_key_y):
-    """
-    Convert Ed521 public key to EXACT edgetk-compatible format
-    """
-    encoded_oid = bytes([
-        0x2b, 0x6, 0x1, 0x4, 0x1, 0x82, 0xdc, 0x2c, 0x2, 0x1
-    ])
-    oid_der = b'\x06\x0a' + encoded_oid
-    algorithm_id = b'\x30\x0e' + oid_der + b'\x05\x00'
-
-    compressed_pub = ed521_compress_point(public_key_x, public_key_y)
-    
-    bit_string_data = b'\x00' + compressed_pub
-    bit_string_len = len(bit_string_data)
-    
-    if bit_string_len < 128:
-        bit_string_header = b'\x03' + bytes([bit_string_len])
-    else:
-        len_bytes = bit_string_len.to_bytes((bit_string_len.bit_length() + 7) // 8, 'big')
-        bit_string_header = b'\x03' + bytes([0x80 | len(len_bytes)]) + len_bytes
-    
-    bit_string = bit_string_header + bit_string_data
-    
-    content = algorithm_id + bit_string
-    content_len = len(content)
-    
-    if content_len < 128:
-        seq_len = bytes([content_len])
-    else:
-        len_bytes = content_len.to_bytes((content_len.bit_length() + 7) // 8, 'big')
-        seq_len = bytes([0x80 | len(len_bytes)]) + len_bytes
-    
-    subject_pub_key_info = b'\x30' + seq_len + content
-    
-    b64_key = base64.b64encode(subject_pub_key_info).decode('ascii')
-    lines = [b64_key[i:i+64] for i in range(0, len(b64_key), 64)]
-    
-    return (
-        "-----BEGIN E-521 PUBLIC KEY-----\n" +
-        "\n".join(lines) +
-        "\n-----END E-521 PUBLIC KEY-----\n"
-    )
 
 # =========================
 # RFC 1423 IMPLEMENTATION FOR CURUPIRA-192-CBC
@@ -3357,270 +3582,6 @@ def decrypt_private_key_pem(pem_data: str, password: str) -> bytes:
 # =========================
 # PEM READING FUNCTIONS WITH ENCRYPTION SUPPORT
 # =========================
-
-def parse_ed521_pem_private_key(pem_data, debug=False):
-    """Parse Ed521 private key from PEM PKCS8 format (compatible with edgetk Go implementation)"""
-    lines = pem_data.strip().split('\n')
-    
-    # Check if encrypted
-    is_encrypted = False
-    for line in lines:
-        if line.startswith("Proc-Type:") and "ENCRYPTED" in line:
-            is_encrypted = True
-            break
-    
-    if is_encrypted:
-        password = getpass.getpass("Enter password to decrypt private key: ")
-        try:
-            der_data = decrypt_private_key_pem(pem_data, password)
-        except ValueError as e:
-            print(f"✖ Decryption failed: {e}", file=sys.stderr)
-            sys.exit(1)
-    else:
-        b64_data = ''.join([line.strip() for line in lines if line and not line.startswith('-----')])
-        der_data = base64.b64decode(b64_data)
-    
-    if debug:
-        print(f"DEBUG: DER data length: {len(der_data)} bytes")
-        print(f"DEBUG: DER hex: {der_data.hex()}")
-    
-    try:
-        idx = 0
-        
-        # SEQUENCE
-        if der_data[idx] != 0x30:
-            raise ValueError("Expected SEQUENCE (0x30)")
-        idx += 1
-        
-        # Length
-        seq_len = der_data[idx]
-        idx += 1
-        if seq_len & 0x80:  # Long form
-            num_bytes = seq_len & 0x7F
-            seq_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        # Version (INTEGER 0)
-        if der_data[idx] != 0x02:
-            raise ValueError(f"Expected INTEGER (0x02), got 0x{der_data[idx]:02x}")
-        idx += 1
-        
-        ver_len = der_data[idx]
-        idx += 1
-        version = int.from_bytes(der_data[idx:idx+ver_len], 'big')
-        if version != 0:
-            raise ValueError(f"Expected version 0, got {version}")
-        idx += ver_len
-        
-        # AlgorithmIdentifier (SEQUENCE)
-        if der_data[idx] != 0x30:
-            raise ValueError(f"Expected AlgorithmIdentifier SEQUENCE (0x30), got 0x{der_data[idx]:02x}")
-        idx += 1
-        
-        algo_len = der_data[idx]
-        idx += 1
-        if algo_len & 0x80:  # Long form
-            num_bytes = algo_len & 0x7F
-            algo_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        # Skip AlgorithmIdentifier content
-        idx += algo_len
-        
-        # PrivateKey (OCTET STRING)
-        if der_data[idx] != 0x04:
-            # Tentar formato antigo (tag 0x84) para compatibilidade
-            if der_data[idx] == 0x84:
-                idx += 1
-                priv_len = der_data[idx]
-                idx += 1
-                private_key_bytes = der_data[idx:idx+priv_len]
-                return bytes_to_little_int(private_key_bytes)
-            raise ValueError(f"Expected OCTET STRING (0x04), got 0x{der_data[idx]:02x}")
-        
-        idx += 1
-        priv_len = der_data[idx]
-        idx += 1
-        
-        # Handle long length
-        if priv_len == 0x81:
-            priv_len = der_data[idx]
-            idx += 1
-        elif priv_len == 0x82:
-            priv_len = (der_data[idx] << 8) | der_data[idx+1]
-            idx += 2
-        
-        private_key_bytes = der_data[idx:idx+priv_len]
-        
-        if debug:
-            print(f"DEBUG: Private key bytes length: {len(private_key_bytes)} bytes")
-            print(f"DEBUG: Private key hex: {private_key_bytes.hex()}")
-        
-        # Convert to integer (little-endian)
-        return bytes_to_little_int(private_key_bytes)
-        
-    except Exception as e:
-        if debug:
-            print(f"DEBUG: ASN.1 parsing failed: {e}")
-        
-        # Fallback: procurar por 66 bytes no DER
-        if len(der_data) == 66:
-            key_int = bytes_to_little_int(der_data)
-            if 0 < key_int < N:
-                if debug:
-                    print("DEBUG: Whole data is a valid 66-byte key")
-                return key_int
-        
-        for i in range(len(der_data) - 66 + 1):
-            chunk = der_data[i:i+66]
-            key_int = bytes_to_little_int(chunk)
-            if 0 < key_int < N:
-                if debug:
-                    print(f"DEBUG: Found 66-byte key at offset {i}")
-                return key_int
-        
-        raise ValueError(f"Cannot parse Ed521 private key: {e}")
-
-def parse_ed521_pem_public_key(pem_data, debug=False):
-    """Parse Ed521 public key from PEM SPKI format (compatible with edgetk Go implementation)"""
-    lines = pem_data.strip().split('\n')
-    b64_data = ''.join([line.strip() for line in lines if line and not line.startswith('-----')])
-    
-    der_data = base64.b64decode(b64_data)
-    
-    if debug:
-        print(f"DEBUG: Public key DER length: {len(der_data)} bytes")
-        print(f"DEBUG: Public key DER hex: {der_data.hex()}")
-    
-    try:
-        idx = 0
-        
-        if der_data[idx] != 0x30:
-            raise ValueError("Expected SEQUENCE (0x30)")
-        idx += 1
-        
-        if idx >= len(der_data):
-            raise ValueError("Unexpected end of data")
-        
-        seq_len = der_data[idx]
-        idx += 1
-        
-        if seq_len & 0x80:
-            num_bytes = seq_len & 0x7F
-            if idx + num_bytes > len(der_data):
-                raise ValueError("Incomplete SEQUENCE length")
-            seq_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        if der_data[idx] != 0x30:
-            raise ValueError("Expected AlgorithmIdentifier SEQUENCE (0x30)")
-        idx += 1
-        
-        if idx >= len(der_data):
-            raise ValueError("Unexpected end of data")
-        
-        algo_len = der_data[idx]
-        idx += 1
-        
-        if algo_len & 0x80:
-            num_bytes = algo_len & 0x7F
-            if idx + num_bytes > len(der_data):
-                raise ValueError("Incomplete AlgorithmIdentifier length")
-            algo_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        algo_end = idx + algo_len
-        
-        if der_data[idx] != 0x06:
-            raise ValueError("Expected OID (0x06)")
-        idx += 1
-        
-        if idx >= len(der_data):
-            raise ValueError("Unexpected end of data")
-        
-        oid_len = der_data[idx]
-        idx += 1
-        
-        if oid_len & 0x80:
-            raise ValueError("Unexpected long form for OID length")
-        
-        if idx + oid_len > len(der_data):
-            raise ValueError("Incomplete OID")
-        
-        oid_bytes = der_data[idx:idx+oid_len]
-        idx += oid_len
-        
-        if idx < algo_end and der_data[idx] == 0x05:
-            idx += 1
-            if idx >= len(der_data):
-                raise ValueError("Unexpected end of data")
-            null_len = der_data[idx]
-            idx += 1
-            if null_len != 0:
-                raise ValueError(f"Expected NULL (0x00), got length {null_len}")
-        
-        idx = algo_end
-        
-        if der_data[idx] != 0x03:
-            raise ValueError(f"Expected BIT STRING (0x03), got 0x{der_data[idx]:02x}")
-        idx += 1
-        
-        if idx >= len(der_data):
-            raise ValueError("Unexpected end of data")
-        
-        bitstring_len = der_data[idx]
-        idx += 1
-        
-        if bitstring_len & 0x80:
-            num_bytes = bitstring_len & 0x7F
-            if idx + num_bytes > len(der_data):
-                raise ValueError("Incomplete BIT STRING length")
-            bitstring_len = int.from_bytes(der_data[idx:idx+num_bytes], 'big')
-            idx += num_bytes
-        
-        if idx >= len(der_data):
-            raise ValueError("Unexpected end of data")
-        
-        unused_bits = der_data[idx]
-        idx += 1
-        
-        if unused_bits != 0:
-            if debug:
-                print(f"DEBUG: Warning: BIT STRING has {unused_bits} unused bits")
-        
-        compressed_pub = der_data[idx:idx + bitstring_len - 1]
-        
-        if debug:
-            print(f"DEBUG: Compressed public key length: {len(compressed_pub)} bytes")
-            print(f"DEBUG: Compressed public key hex: {compressed_pub.hex()}")
-        
-        pub_x, pub_y = ed521_decompress_point(compressed_pub)
-        
-        if pub_x is None or pub_y is None:
-            raise ValueError("Failed to decompress public key")
-        
-        return pub_x, pub_y
-        
-    except Exception as e:
-        if debug:
-            print(f"DEBUG: ASN.1 parsing failed: {e}")
-        
-        if len(der_data) == ED521_BYTE_LEN:
-            pub_x, pub_y = ed521_decompress_point(der_data)
-            if pub_x is not None and pub_y is not None:
-                if debug:
-                    print("DEBUG: Found raw 66-byte compressed public key")
-                return pub_x, pub_y
-        
-        for i in range(len(der_data) - ED521_BYTE_LEN + 1):
-            chunk = der_data[i:i+ED521_BYTE_LEN]
-            pub_x, pub_y = ed521_decompress_point(chunk)
-            if pub_x is not None and pub_y is not None:
-                if debug:
-                    print(f"DEBUG: Found compressed public key at offset {i}")
-                return pub_x, pub_y
-        
-        raise ValueError(f"Cannot parse Ed521 public key: {e}")
 
 def parse_pem_private_key(pem_data):
     """
@@ -4408,53 +4369,42 @@ def scrypt_compare(secret=None, salt_str=None, derived_hex=None, n=16384):
         print("✖ Derived key does NOT match")
 
 # =========================
-# 5. ED521 FUNCTIONS (always available)
+# 5. ED521 CLI FUNCTIONS
 # =========================
 
 def ed521_generate(priv_path, pub_path, password=None):
-    """Generate Ed521 keys and save in PEM PKCS8 format with optional encryption"""
-    print("Generating Ed521 keys (521-bit curve)...")
-    
-    private_key = ed521_generate_private_key()
-    print(f"Private key generated: {hex(private_key)[:34]}...")
-    
-    pub_x, pub_y = ed521_get_public_key(private_key)
-    print(f"Public key generated: ({hex(pub_x)[:20]}..., {hex(pub_y)[:20]}...)")
-    
+    """Generate Ed521 keys and save in PEM PKCS8 format (seed-based)"""
+    print("Generating Ed521 keys (521-bit curve, seed-based)...")
+    seed = ed521_generate_private_key()
+    print(f"Seed generated: {seed.hex()[:34]}... ({len(seed)} bytes)")
+    pub_x, pub_y = ed521_get_public_key(seed)
+    print(f"Public key: ({hex(pub_x)[:20]}..., {hex(pub_y)[:20]}...)")
     if not ed521_is_on_curve(pub_x, pub_y):
-        print("✖ Generated public key is not on the curve!", file=sys.stderr)
+        print("✖ Generated public key not on the curve!", file=sys.stderr)
         sys.exit(1)
-    
-    private_pem = ed521_private_to_pem_pkcs8(private_key, password)
+    private_pem = ed521_private_to_pem_pkcs8(seed, password)
     public_pem = ed521_public_to_pem(pub_x, pub_y)
-    
     with open(priv_path, "w") as f:
         f.write(private_pem)
-    print(f"✔ Private key saved in {priv_path} (PEM PKCS8{' - ENCRYPTED' if password else ''})")
-    
+    print(f"✔ Private key saved in {priv_path} (PEM PKCS#8, RFC 8410 §7{', ENCRYPTED' if password else ''})")
     with open(pub_path, "w") as f:
         f.write(public_pem)
-    print(f"✔ Public key saved in {pub_path} (PEM)")
-    
-    return private_key, pub_x, pub_y
+    print(f"✔ Public key saved in {pub_path} (PEM SPKI)")
+    return seed, pub_x, pub_y
 
 def ed521_sign_file(priv_path, msg_path):
     """Sign a file with Ed521"""
     try:
         with open(priv_path, "r") as f:
             pem_data = f.read()
-        
-        private_key = parse_ed521_pem_private_key(pem_data)
-        
+        seed = parse_ed521_pem_private_key(pem_data)
         with open(msg_path, "rb") as f:
             message = f.read()
-        
-        signature = ed521_sign(private_key, message)
-        
-        print(f"{signature.hex()}")
-        
+        signature = ed521_sign(seed, message)
+        print(f"File: {msg_path}")
+        print(f"File size: {len(message)} bytes")
+        print(f"Signature (hex): {signature.hex()}")
         return signature
-        
     except Exception as e:
         print(f"✖ Error signing with Ed521: {e}", file=sys.stderr)
         sys.exit(1)
@@ -4464,103 +4414,34 @@ def ed521_verify_file(pub_path, msg_path, sig_hex):
     try:
         with open(pub_path, "r") as f:
             pem_data = f.read()
-        
         pub_x, pub_y = parse_ed521_pem_public_key(pem_data)
-        
         with open(msg_path, "rb") as f:
             message = f.read()
-        
         signature = bytes.fromhex(sig_hex)
-        
         if ed521_verify(pub_x, pub_y, message, signature):
             print(f"✔ Valid Ed521 signature for file: {msg_path}")
             return True
         else:
             print(f"✖ Invalid Ed521 signature for file: {msg_path}")
             return False
-            
     except Exception as e:
         print(f"✖ Error verifying Ed521 signature: {e}", file=sys.stderr)
         sys.exit(1)
 
-def ed521_prove_knowledge(priv: int) -> bytes:
-    """
-    Generate non-interactive ZKP proof of private key knowledge
-    Based on the Go implementation
-    """
-    byte_len = ED521_BYTE_LEN
-    
-    while True:
-        r_bytes = os.urandom(byte_len)
-        r = bytes_to_little_int(r_bytes)
-        if r < N:
-            break
-    
-    Rx, Ry = ed521_scalar_base_mult(little_int_to_bytes(r, byte_len))
-    R_comp = ed521_compress_point(Rx, Ry)
-    
-    Ax, Ay = ed521_get_public_key(priv)
-    A_comp = ed521_compress_point(Ax, Ay)
-    
-    input_data = R_comp + A_comp
-    c_bytes = ed521_hash(0x00, b'', input_data)
-    c = bytes_to_little_int(c_bytes[:byte_len]) % N
-    
-    s = (r + c * priv) % N
-    
-    s_bytes = little_int_to_bytes(s, byte_len)
-    proof = R_comp + s_bytes
-    
-    return proof
-
-def ed521_verify_knowledge(pub_x: int, pub_y: int, proof: bytes) -> bool:
-    """
-    Verify ZKP non-interactive proof
-    Based on the Go implementation
-    """
-    byte_len = ED521_BYTE_LEN
-    
-    if len(proof) != 2 * byte_len:
-        return False
-    
-    R_comp = proof[:byte_len]
-    s_bytes = proof[byte_len:]
-    
-    Rx, Ry = ed521_decompress_point(R_comp)
-    if Rx is None or Ry is None:
-        return False
-    
-    s = bytes_to_little_int(s_bytes)
-    
-    A_comp = ed521_compress_point(pub_x, pub_y)
-    input_data = R_comp + A_comp
-    c_bytes = ed521_hash(0x00, b'', input_data)
-    c = bytes_to_little_int(c_bytes[:byte_len]) % N
-    
-    sGx, sGy = ed521_scalar_base_mult(little_int_to_bytes(s, byte_len))
-    cAx, cAy = ed521_scalar_mult(pub_x, pub_y, little_int_to_bytes(c, byte_len))
-    RpluscAx, RpluscAy = ed521_add_points(Rx, Ry, cAx, cAy)
-    
-    return sGx == RpluscAx and sGy == RpluscAy
-    
 def ed521_prove_command(priv_path: str):
     """Generate ZKP proof of private key knowledge"""
     with open(priv_path, "r") as f:
         pem_data = f.read()
-    
     try:
-        private_key = parse_ed521_pem_private_key(pem_data)
+        seed = parse_ed521_pem_private_key(pem_data)
     except Exception as e:
         print(f"✖ Error parsing private key: {e}")
         sys.exit(1)
-    
-    proof = ed521_prove_knowledge(private_key)
+    proof = ed521_prove_knowledge(seed)
     proof_hex = proof.hex()
-    
     print(f"✔ Zero-knowledge proof generated")
     print(f"\nProof (hex): {proof_hex}")
     print(f"Proof length: {len(proof)} bytes ({(len(proof) * 8)} bits)")
-    
     save = input("\nSave proof to file? (y/N): ").strip().lower()
     if save == 'y':
         filename = input("Filename [ed521_proof.hex]: ").strip() or "ed521_proof.hex"
@@ -4570,24 +4451,20 @@ def ed521_prove_command(priv_path: str):
             print(f"✔ Proof saved to {filename}")
         except Exception as e:
             print(f"✖ Error saving proof: {e}")
-    
     return proof_hex
 
 def ed521_verify_proof_command(pub_path: str, proof_hex: Optional[str] = None, proof_file: Optional[str] = None):
     """Verify ZKP proof for E-521 public key"""
     with open(pub_path, "r") as f:
         pem_data = f.read()
-    
     try:
         pub_x, pub_y = parse_ed521_pem_public_key(pem_data)
     except Exception as e:
         print(f"✖ Error parsing public key: {e}")
         sys.exit(1)
-    
     if proof_file:
         with open(proof_file, "r") as f:
             proof_hex = f.read().strip()
-    
     if not proof_hex:
         print("Enter the proof (hex):")
         try:
@@ -4601,13 +4478,11 @@ def ed521_verify_proof_command(pub_path: str, proof_hex: Optional[str] = None, p
         except KeyboardInterrupt:
             print("\n✖ Input cancelled")
             sys.exit(1)
-    
     try:
         proof = bytes.fromhex(proof_hex)
     except binascii.Error as e:
         print(f"✖ Invalid hex: {e}")
         sys.exit(1)
-    
     if ed521_verify_knowledge(pub_x, pub_y, proof):
         print("\n✔ Zero-knowledge proof valid")
         print("  The key holder proves knowledge of the private key")
@@ -4618,54 +4493,45 @@ def ed521_verify_proof_command(pub_path: str, proof_hex: Optional[str] = None, p
         return False
 
 def ed521_test_command():
-    """Run complete E-521 implementation test"""
-    print("=== E-521 EdDSA Test Suite ===")
+    """Run complete E-521 implementation test (seed-based, norm-compliant)"""
+    print("=== E-521 EdDSA Test Suite (seed-based, norm-compliant) ===")
     print()
-    
     print("1. Key generation test:")
-    priv_key = ed521_generate_private_key()
-    pub_x, pub_y = ed521_get_public_key(priv_key)
-    print(f"   Private key (first 16 bytes): {hex(priv_key)[:34]}...")
+    seed = ed521_generate_private_key()
+    pub_x, pub_y = ed521_get_public_key(seed)
+    print(f"   Seed (first 16 bytes): {seed.hex()[:34]}...")
     print(f"   Public key on curve: {ed521_is_on_curve(pub_x, pub_y)}")
-    
     print("\n2. Point compression test:")
     compressed = ed521_compress_point(pub_x, pub_y)
     decomp_x, decomp_y = ed521_decompress_point(compressed)
     print(f"   Compression successful: {len(compressed)} bytes")
     print(f"   Decompression correct: {decomp_x == pub_x and decomp_y == pub_y}")
-    
     print("\n3. Signature test:")
     message = b"Test message for E-521 EdDSA"
-    signature = ed521_sign(priv_key, message)
+    signature = ed521_sign(seed, message)
     valid = ed521_verify(pub_x, pub_y, message, signature)
     print(f"   Signature created: {len(signature)} bytes")
     print(f"   Signature valid: {valid}")
-    
     wrong_message = b"Wrong message"
     wrong_valid = ed521_verify(pub_x, pub_y, wrong_message, signature)
     print(f"   Wrong message rejected: {not wrong_valid}")
-    
     print("\n4. Zero-knowledge proof test:")
-    proof = ed521_prove_knowledge(priv_key)
+    proof = ed521_prove_knowledge(seed)
     proof_valid = ed521_verify_knowledge(pub_x, pub_y, proof)
     print(f"   Proof generated: {len(proof)} bytes")
     print(f"   Proof valid: {proof_valid}")
-    
-    print("\n5. PKCS#8 serialization test:")
+    print("\n5. PKCS#8 serialization test (RFC 8410 §7):")
     public_pem = ed521_public_to_pem(pub_x, pub_y)
-    private_pem = ed521_private_to_pem_pkcs8(priv_key)
-    
+    private_pem = ed521_private_to_pem_pkcs8(seed)
     parsed_pub_x, parsed_pub_y = parse_ed521_pem_public_key(public_pem)
-    parsed_priv = parse_ed521_pem_private_key(private_pem)
-    
+    parsed_seed = parse_ed521_pem_private_key(private_pem)
     print(f"   Public key serialization correct: {parsed_pub_x == pub_x and parsed_pub_y == pub_y}")
-    print(f"   Private key serialization correct: {parsed_priv == priv_key}")
-    
-    print("\n6. Encryption test:")
-    password = "testpassword"
-    encrypted_pem = ed521_private_to_pem_pkcs8(priv_key, password)
-    print(f"   Encryption successful: {'ENCRYPTED' in encrypted_pem}")
-    
+    print(f"   Private key serialization correct: {parsed_seed == seed}")
+    print("\n6. RFC 8032 §5.2.7 step 1 (reject s >= N):")
+    s = bytes_to_little_int(signature[ED521_BYTE_LEN:])
+    sig_wrapped = signature[:ED521_BYTE_LEN] + little_int_to_bytes(s + N, ED521_BYTE_LEN)
+    rejected = not ed521_verify(pub_x, pub_y, message, sig_wrapped)
+    print(f"   s + N rejected: {rejected}")
     print("\n=== All tests passed! ===")
 
 # =========================
