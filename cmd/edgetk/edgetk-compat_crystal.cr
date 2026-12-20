@@ -312,217 +312,147 @@ end
 # ED521 PEM FUNCTIONS WITH RFC 1423 ENCRYPTION
 # ====================================================================
 
-def ed521_private_to_pem_pkcs8(private_key : BigInt, password : String? = nil) : String
-  priv_bytes = little_int_to_bytes(private_key, ED521::BYTE_LEN)
-  
-  # ED521 OID: 1.3.6.1.4.1.44588.2.1
-  encoded_oid = Bytes[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01]
-  oid_der = Bytes[0x06, 0x0a] + encoded_oid
-  algorithm_id = Bytes[0x30, 0x0e] + oid_der + Bytes[0x05, 0x00]
-  
+def ed521_private_to_pem_pkcs8(seed : Bytes, password : String? = nil) : String
+  raise "seed must be #{ED521::BYTE_LEN} bytes" if seed.size != ED521::BYTE_LEN
+
+  algorithm_id = Bytes[0x30, 0x0c] + Bytes[0x06, 0x0a] + ED521::OID_DER
   version = Bytes[0x02, 0x01, 0x00]
-  
-  # Private key as OCTET STRING (tag 0x04, length 66)
-  priv_field = Bytes[0x04, 0x42] + priv_bytes
-  
+
+  curve_private_key = Bytes[0x04, 0x42] + seed
+  priv_field = Bytes[0x04, 0x44] + curve_private_key
+
   content = version + algorithm_id + priv_field
-  content_len = content.size
-  
-  # SEQUENCE
-  pkcs8 = if content_len <= 0x7F
-            Bytes[0x30, content_len.to_u8] + content
-          else
-            Bytes[0x30, 0x81, content_len.to_u8] + content
-          end
-  
+  seq = if content.size <= 127
+          Bytes[0x30, content.size.to_u8] + content
+        else
+          Bytes[0x30, 0x81, content.size.to_u8] + content
+        end
+
   if password
-    # Encrypt using RFC 1423 with Curupira-192-CBC
-    encrypted_content = encrypt_private_key_pem(pkcs8, password)
-    "-----BEGIN E-521 PRIVATE KEY-----\n#{encrypted_content}-----END E-521 PRIVATE KEY-----\n"
+    enc = encrypt_private_key_pem(seq, password)
+    "-----BEGIN E-521 PRIVATE KEY-----\n#{enc}-----END E-521 PRIVATE KEY-----\n"
   else
-    b64 = Base64.strict_encode(pkcs8)
+    b64 = Base64.strict_encode(seq)
     lines = b64.scan(/.{1,64}/).map(&.[0])
-    
     String.build do |io|
       io << "-----BEGIN E-521 PRIVATE KEY-----\n"
-      lines.each { |line| io << line << "\n" }
+      lines.each { |l| io << l << "\n" }
       io << "-----END E-521 PRIVATE KEY-----\n"
     end
   end
 end
 
+def der_length_bytes(n : Int32) : Bytes
+    if n < 128
+        Bytes[n.to_u8]
+    elsif n < 256
+        Bytes[0x81, n.to_u8]
+    elsif n < 65536
+        Bytes[0x82, ((n >> 8) & 0xFF).to_u8, (n & 0xFF).to_u8]
+    else
+        raise "length too large"
+    end
+end
+
 def ed521_public_to_pem(public_x : BigInt, public_y : BigInt) : String
-  compressed = compress_point(public_x, public_y)
-  
-  # ED521 OID: 1.3.6.1.4.1.44588.2.1
-  encoded_oid = Bytes[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01]
-  oid_der = Bytes[0x06, 0x0a] + encoded_oid
-  algorithm_id = Bytes[0x30, 0x0e] + oid_der + Bytes[0x05, 0x00]
-  
-  # BIT STRING with compressed point
-  bit_string_data = Bytes[0x00] + compressed
-  bit_string_len = bit_string_data.size
-  
-  bit_string = if bit_string_len <= 0x7F
-                 Bytes[0x03, bit_string_len.to_u8] + bit_string_data
-               else
-                 Bytes[0x03, 0x81, bit_string_len.to_u8] + bit_string_data
-               end
-  
-  content = algorithm_id + bit_string
-  content_len = content.size
-  
-  spki = if content_len <= 0x7F
-           Bytes[0x30, content_len.to_u8] + content
-         else
-           Bytes[0x30, 0x81, content_len.to_u8] + content
-         end
-  
-  b64 = Base64.strict_encode(spki)
-  lines = b64.scan(/.{1,64}/).map(&.[0])
-  
-  String.build do |io|
-    io << "-----BEGIN E-521 PUBLIC KEY-----\n"
-    lines.each { |line| io << line << "\n" }
-    io << "-----END E-521 PUBLIC KEY-----\n"
-  end
+    algorithm_id = Bytes[0x30, 0x0c] + Bytes[0x06, 0x0a] + ED521::OID_DER
+    compressed = compress_point(public_x, public_y)
+    bit_string_data = Bytes[0x00] + compressed
+
+    bit_string = Bytes[0x03] + der_length_bytes(bit_string_data.size) + bit_string_data
+
+    content = algorithm_id + bit_string
+    spki = Bytes[0x30] + der_length_bytes(content.size) + content
+
+    b64 = Base64.strict_encode(spki)
+    lines = b64.scan(/.{1,64}/).map(&.[0])
+    String.build do |io|
+        io << "-----BEGIN E-521 PUBLIC KEY-----\n"
+        lines.each { |l| io << l << "\n" }
+        io << "-----END E-521 PUBLIC KEY-----\n"
+    end
 end
 
-def parse_ed521_private_key_pem(pem_content : String, password : String? = nil) : BigInt
-  lines = pem_content.lines
-  b64_lines = lines.reject { |l| l.starts_with?("-----") }
-  
-  # Check if encrypted
-  is_encrypted = pem_content.includes?("Proc-Type:") && pem_content.includes?("ENCRYPTED")
-  
-  if is_encrypted
-    raise "Private key is encrypted but no password provided" if password.nil?
-    
-    # Extract only the encrypted part (without BEGIN/END lines)
-    encrypted_pem = lines.reject { |l| l.starts_with?("-----") }.join("\n")
-    
-    # Decrypt
-    decrypted_der = decrypt_private_key_pem(encrypted_pem, password)
-    
-    # Parse decrypted DER
-    parse_pkcs8_der(decrypted_der)
-  else
-    # Not encrypted, just parse
-    b64 = b64_lines.join
-    der = Base64.decode(b64)
-    parse_pkcs8_der(der)
+def _der_read_tlv(data : Bytes, idx : Int32) : Tuple(UInt8, Int32, Int32)
+  raise "Unexpected end" if idx >= data.size
+  tag = data[idx]; idx += 1
+  raise "Unexpected end" if idx >= data.size
+  l = data[idx].to_i; idx += 1
+  if (l & 0x80) != 0
+    n = l & 0x7F
+    raise "Incomplete length" if idx + n > data.size
+    l = 0
+    n.times { |i| l = (l << 8) | data[idx + i] }
+    idx += n
   end
+  {tag, l, idx}
 end
 
-def parse_pkcs8_der(der : Bytes) : BigInt
+def parse_ed521_private_from_der(der : Bytes) : Bytes
   idx = 0
-  
-  # SEQUENCE
-  raise "Invalid PEM" if der[idx] != 0x30
-  idx += 1
-  
-  # Skip length
-  if der[idx] & 0x80 != 0
-    len_len = der[idx] & 0x7F
-    idx += 1 + len_len
-  else
-    idx += 1
+  tag, _, idx = _der_read_tlv(der, idx)
+  raise "Expected SEQUENCE" if tag != 0x30
+
+  tag, vlen, idx = _der_read_tlv(der, idx)
+  raise "Expected INTEGER" if tag != 0x02
+  ver = 0
+  vlen.times { |i| ver = (ver << 8) | der[idx + i] }
+  raise "Expected version 0" if ver != 0
+  idx += vlen
+
+  tag, alen, idx = _der_read_tlv(der, idx)
+  raise "Expected AlgorithmIdentifier" if tag != 0x30
+  idx += alen
+
+  tag, plen, idx = _der_read_tlv(der, idx)
+  raise "Expected OCTET STRING" if tag != 0x04
+  kb = der[idx, plen]
+
+  if kb.size >= 2 && kb[0] == 0x04
+    it, il, ii = _der_read_tlv(kb, 0)
+    if it == 0x04 && ii + il == kb.size
+      seed = kb[ii, il]
+      return seed if seed.size == ED521::BYTE_LEN
+    end
   end
-  
-  # Version (INTEGER 0)
-  raise "Invalid version" if der[idx] != 0x02
-  idx += 1
-  raise "Invalid version length" if der[idx] != 0x01
-  idx += 1
-  raise "Version not 0" if der[idx] != 0x00
-  idx += 1
-  
-  # AlgorithmIdentifier (SEQUENCE)
-  raise "Invalid AlgorithmIdentifier" if der[idx] != 0x30
-  idx += 1
-  
-  # Skip AlgorithmIdentifier length and content
-  if der[idx] & 0x80 != 0
-    len_len = der[idx] & 0x7F
-    idx += 1 + len_len
-  else
-    alg_len = der[idx]
-    idx += 1 + alg_len
-  end
-  
-  # PrivateKey (OCTET STRING - tag 0x04)
-  raise "Expected OCTET STRING" if der[idx] != 0x04
-  idx += 1
-  
-  priv_len = der[idx].to_i
-  idx += 1
-  
-  if priv_len == 0x81
-    priv_len = der[idx].to_i
-    idx += 1
-  elsif priv_len == 0x82
-    priv_len = (der[idx].to_i << 8) | der[idx+1].to_i
-    idx += 2
-  end
-  
-  key_bytes = der[idx, priv_len]
-  
-  bytes_to_little_int(key_bytes)
+
+  return kb if kb.size == ED521::BYTE_LEN
+  raise "Expected #{ED521::BYTE_LEN}-byte seed, got #{kb.size}"
 end
 
-def parse_ed521_public_key_pem(pem_content : String) : Tuple(BigInt, BigInt)
-  lines = pem_content.lines
-  b64_lines = lines.reject { |l| l.starts_with?("-----") }
-  b64 = b64_lines.join
-  der = Base64.decode(b64)
-  
+def parse_ed521_private_key_pem(pem : String, password : String? = nil) : Bytes
+  lines = pem.strip.split('\n')
+  is_enc = lines.any? { |l| l.starts_with?("Proc-Type:") && l.includes?("ENCRYPTED") }
+
+  der = if is_enc
+          raise "Encrypted key needs password" if password.nil?
+          decrypt_private_key_pem(pem, password)
+        else
+          Base64.decode(lines.reject { |l| l.empty? || l.starts_with?("-----") }.join)
+        end
+
+  parse_ed521_private_from_der(der)
+end
+
+def parse_ed521_public_key_pem(pem : String) : Tuple(BigInt, BigInt)
+  lines = pem.strip.split('\n')
+  der = Base64.decode(lines.reject { |l| l.empty? || l.starts_with?("-----") }.join)
+
   idx = 0
-  
-  # SEQUENCE
-  raise "Invalid PEM" if der[idx] != 0x30
+  tag, _, idx = _der_read_tlv(der, idx)
+  raise "Expected SPKI SEQUENCE" if tag != 0x30
+
+  tag, alen, idx = _der_read_tlv(der, idx)
+  raise "Expected AlgorithmIdentifier" if tag != 0x30
+  idx += alen
+
+  tag, blen, idx = _der_read_tlv(der, idx)
+  raise "Expected BIT STRING" if tag != 0x03
   idx += 1
-  
-  # Skip SEQUENCE length
-  if der[idx] & 0x80 != 0
-    len_len = der[idx] & 0x7F
-    idx += 1 + len_len
-  else
-    idx += 1
-  end
-  
-  # AlgorithmIdentifier (SEQUENCE)
-  raise "Invalid AlgorithmIdentifier" if der[idx] != 0x30
-  idx += 1
-  
-  # Skip AlgorithmIdentifier length and content
-  if der[idx] & 0x80 != 0
-    len_len = der[idx] & 0x7F
-    idx += 1 + len_len
-  else
-    alg_len = der[idx]
-    idx += 1 + alg_len
-  end
-  
-  # BIT STRING
-  raise "Expected BIT STRING" if der[idx] != 0x03
-  idx += 1
-  
-  # Skip BIT STRING length
-  if der[idx] & 0x80 != 0
-    len_len = der[idx] & 0x7F
-    idx += 1 + len_len
-  else
-    idx += 1
-  end
-  
-  unused = der[idx]
-  idx += 1
-  
-  key_bytes = der[idx, ED521::BYTE_LEN]
-  
-  x, y = decompress_point(key_bytes)
-  raise "Invalid public key" if x.nil? || y.nil?
-  
+  comp = der[idx, blen - 1]
+
+  x, y = decompress_point(comp)
+  raise "Decompression failed" if x.nil? || y.nil?
   {x, y}
 end
 
@@ -647,102 +577,70 @@ end
 # ORIGINAL CODE: ed521.cr (operational part)
 # ====================================================================
 
-# Extended Euclidean algorithm for modular inverse
 def mod_inverse(a : BigInt, m : BigInt) : BigInt
   m0 = m
   x0 = BigInt.new(0)
   x1 = BigInt.new(1)
-  
   return BigInt.new(0) if m == 1
-  
   a = a % m
   while a > 1
     q = a // m
     t = m
-    
     m = a % m
     a = t
     t = x0
-    
     x0 = x1 - q * x0
     x1 = t
   end
-  
-  if x1 < 0
-    x1 = x1 + m0
-  end
+  x1 += m0 if x1 < 0
   x1
 end
 
-# Modular exponentiation: (base ** exp) % mod
 def mod_pow(base : BigInt, exp : BigInt, mod : BigInt) : BigInt
-  result = BigInt.new(1)
+  r = BigInt.new(1)
   b = base % mod
   e = exp
   while e > 0
-    if e.odd?
-      result = (result * b) % mod
-    end
+    r = (r * b) % mod if e.odd?
     b = (b * b) % mod
     e >>= 1
   end
-  result
+  r
 end
-
-# ====================================================================
-# E-521 Curve Parameters (Edwards)
-# ====================================================================
 
 module ED521
-  P = BigInt.new("6864797660130609714981900799081393217269435300143305409394463459185543183397656052122559640661454554977296311391480858037121987999716643812574028291115057151")
-  N = BigInt.new("1716199415032652428745475199770348304317358825035826352348615864796385795849413675475876651663657849636693659065234142604319282948702542317993421293670108523")
-  D = BigInt.new(-376014)
-  
+  P  = BigInt.new("6864797660130609714981900799081393217269435300143305409394463459185543183397656052122559640661454554977296311391480858037121987999716643812574028291115057151")
+  N  = BigInt.new("1716199415032652428745475199770348304317358825035826352348615864796385795849413675475876651663657849636693659065234142604319282948702542317993421293670108523")
+  D  = BigInt.new(-376014)
   Gx = BigInt.new("1571054894184995387535939749894317568645297350402905821437625181152304994381188529632591196067604100772673927915114267193389905003276673749012051148356041324")
   Gy = BigInt.new(12)
-  
   H = 4
-  BIT_SIZE = 521
-  BYTE_LEN = 66
-  
-  OID_DER = Bytes[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01]
+  BIT_SIZE    = 521
+  BYTE_LEN    = 66
+  SCALAR_BITS = 520
+  OID_DER     = Bytes[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xdc, 0x2c, 0x02, 0x01]
 end
 
-# ====================================================================
-# Byte conversion functions
-# ====================================================================
-
 def bytes_to_little_int(bytes : Bytes) : BigInt
-  result = BigInt.new(0)
-  bytes.size.times do |i|
-    result |= BigInt.new(bytes[i]) << (i * 8)
-  end
-  result
+  r = BigInt.new(0)
+  bytes.size.times { |i| r |= BigInt.new(bytes[i]) << (i * 8) }
+  r
 end
 
 def little_int_to_bytes(n : BigInt, length : Int32) : Bytes
+  raise "negative" if n < 0
+  return Bytes.new(length, 0_u8) if n == 0
   hex = n.to_s(16)
-  hex = hex.rjust(hex.size + (hex.size.odd? ? 1 : 0), '0')
-  bytes_be = Bytes.new(hex.size // 2) { |i| hex[2*i, 2].to_u8(16) }
-  
-  if bytes_be.size < length
-    padding = Bytes.new(length - bytes_be.size, 0_u8)
-    bytes_be = padding + bytes_be
-  end
-  
-  bytes_le = Bytes.new(length, 0_u8)
-  length.times { |i| bytes_le[i] = bytes_be[length - 1 - i] }
-  bytes_le
+  hex = "0" + hex if hex.size.odd?
+  be = Bytes.new(hex.size // 2) { |i| hex[2*i, 2].to_u8(16) }
+  be = Bytes.new(length - be.size, 0_u8) + be if be.size < length
+  le = Bytes.new(length, 0_u8)
+  length.times { |i| le[i] = be[length - 1 - i] }
+  le
 end
 
 def constant_time_eq(a : BigInt, b : BigInt) : Bool
-  a_bytes = a.to_s(16).rjust(ED521::BYTE_LEN*2, '0').to_slice
-  b_bytes = b.to_s(16).rjust(ED521::BYTE_LEN*2, '0').to_slice
-  result = 0
-  ED521::BYTE_LEN.times do |i|
-    result |= a_bytes[i] ^ b_bytes[i]
-  end
-  result == 0
+  constant_time_compare(little_int_to_bytes(a, ED521::BYTE_LEN), little_int_to_bytes(b, ED521::BYTE_LEN))
 end
 
 # ====================================================================
@@ -869,69 +767,45 @@ module ED521Curve
     x2 = (x * x) % ED521::P
     y2 = (y * y) % ED521::P
     left = (x2 + y2) % ED521::P
-    
     d_pos = ED521::D < 0 ? ED521::D + ED521::P : ED521::D
     right = (1 + (d_pos * x2 * y2) % ED521::P) % ED521::P
-    
     left == right
   end
-  
+
   def self.add(x1 : BigInt, y1 : BigInt, x2 : BigInt, y2 : BigInt) : Tuple(BigInt, BigInt)
-    if x1 == 0 && y1 == 1
-      return {x2, y2}
-    end
-    if x2 == 0 && y2 == 1
-      return {x1, y1}
-    end
-    
+    return {x2, y2} if x1 == 0 && y1 == 1
+    return {x1, y1} if x2 == 0 && y2 == 1
     x1y2 = (x1 * y2) % ED521::P
     y1x2 = (y1 * x2) % ED521::P
-    numerator_x = (x1y2 + y1x2) % ED521::P
-    
+    nx = (x1y2 + y1x2) % ED521::P
     y1y2 = (y1 * y2) % ED521::P
     x1x2 = (x1 * x2) % ED521::P
-    numerator_y = (y1y2 - x1x2) % ED521::P
-    numerator_y = (numerator_y + ED521::P) % ED521::P if numerator_y < 0
-    
+    ny = (y1y2 - x1x2) % ED521::P
+    ny = (ny + ED521::P) % ED521::P if ny < 0
     d_pos = ED521::D < 0 ? ED521::D + ED521::P : ED521::D
-    dx1x2y1y2 = (d_pos * ((x1x2 * y1y2) % ED521::P)) % ED521::P
-    
-    denominator_x = (1 + dx1x2y1y2) % ED521::P
-    denominator_y = (1 - dx1x2y1y2) % ED521::P
-    denominator_y = (denominator_y + ED521::P) % ED521::P if denominator_y < 0
-    
-    inv_den_x = mod_inverse(denominator_x, ED521::P)
-    inv_den_y = mod_inverse(denominator_y, ED521::P)
-    
-    x3 = (numerator_x * inv_den_x) % ED521::P
-    y3 = (numerator_y * inv_den_y) % ED521::P
-    
-    {x3, y3}
+    dxy = (d_pos * ((x1x2 * y1y2) % ED521::P)) % ED521::P
+    dx = (1 + dxy) % ED521::P
+    dy = (1 - dxy) % ED521::P
+    dy = (dy + ED521::P) % ED521::P if dy < 0
+    {(nx * mod_inverse(dx, ED521::P)) % ED521::P, (ny * mod_inverse(dy, ED521::P)) % ED521::P}
   end
-  
+
   def self.double(x : BigInt, y : BigInt) : Tuple(BigInt, BigInt)
     add(x, y, x, y)
   end
-  
+
   def self.scalar_mult(x : BigInt, y : BigInt, k_bytes : Bytes) : Tuple(BigInt, BigInt)
     scalar = bytes_to_little_int(k_bytes) % ED521::N
-    
-    result_x = BigInt.new(0)
-    result_y = BigInt.new(1)
-    temp_x = x
-    temp_y = y
-    
-    while scalar > 0
-      if scalar.odd?
-        result_x, result_y = add(result_x, result_y, temp_x, temp_y)
-      end
-      temp_x, temp_y = double(temp_x, temp_y)
+    rx, ry = BigInt.new(0), BigInt.new(1)
+    tx, ty = x, y
+    ED521::SCALAR_BITS.times do
+      rx, ry = add(rx, ry, tx, ty) if scalar.odd?
+      tx, ty = double(tx, ty)
       scalar >>= 1
     end
-    
-    {result_x, result_y}
+    {rx, ry}
   end
-  
+
   def self.scalar_base_mult(k_bytes : Bytes) : Tuple(BigInt, BigInt)
     scalar_mult(ED521::Gx, ED521::Gy, k_bytes)
   end
@@ -943,54 +817,37 @@ end
 
 def compress_point(x : BigInt, y : BigInt) : Bytes
   y_bytes = little_int_to_bytes(y, ED521::BYTE_LEN)
-  x_lsb = (x & 1).to_u8
-  y_bytes[ED521::BYTE_LEN - 1] |= (x_lsb << 7)
-  y_bytes
+  x_bytes = little_int_to_bytes(x, ED521::BYTE_LEN)
+  sign_bit = x_bytes[0] & 1
+  out = y_bytes.dup
+  out[ED521::BYTE_LEN - 1] |= (sign_bit.to_u8 << 7)
+  out
 end
 
 def decompress_point(data : Bytes) : Tuple(BigInt?, BigInt?)
   return {nil, nil} if data.size != ED521::BYTE_LEN
-  
-  last_byte = data[ED521::BYTE_LEN - 1]
-  sign_bit = (last_byte >> 7) & 1
-  
-  y_bytes = data.dup
-  y_bytes[ED521::BYTE_LEN - 1] = last_byte & 0x7F
-  y = bytes_to_little_int(y_bytes)
-  
+  last = data[ED521::BYTE_LEN - 1]
+  sign = (last >> 7) & 1
+  yb = data.dup
+  yb[ED521::BYTE_LEN - 1] = last & 0x7F
+  y = bytes_to_little_int(yb)
   return {nil, nil} if y >= ED521::P
-  
   y2 = (y * y) % ED521::P
-  
-  numerator = (1 - y2) % ED521::P
-  numerator = (numerator + ED521::P) % ED521::P if numerator < 0
-  
+  num = (1 - y2) % ED521::P
+  num = (num + ED521::P) % ED521::P if num < 0
   d_pos = ED521::D < 0 ? ED521::D + ED521::P : ED521::D
-  denominator = (1 - (d_pos * y2) % ED521::P) % ED521::P
-  denominator = (denominator + ED521::P) % ED521::P if denominator < 0
-  
-  inv_den = mod_inverse(denominator, ED521::P)
-  return {nil, nil} if inv_den == 0
-  
-  x2 = (numerator * inv_den) % ED521::P
-  
-  exp = (ED521::P + 1) // 4
-  x = mod_pow(x2, exp, ED521::P)
-  
-  x2_check = (x * x) % ED521::P
-  if x2_check != x2
-    x = (-x) % ED521::P
-    x2_check = (x * x) % ED521::P
-    return {nil, nil} if x2_check != x2
-  end
-  
-  x_lsb = (x & 1).to_u8
-  if x_lsb != sign_bit
-    x = (-x) % ED521::P
-  end
-  
+  den = (1 - (d_pos * y2) % ED521::P) % ED521::P
+  den = (den + ED521::P) % ED521::P if den < 0
+  inv = mod_inverse(den, ED521::P)
+  return {nil, nil} if inv == 0
+  x2 = (num * inv) % ED521::P
+  # E-521: p = 2^521 - 1 ≡ 7 (mod 8)
+  x = mod_pow(x2, (ED521::P + 1) // 4, ED521::P)
+  return {nil, nil} if (x * x) % ED521::P != x2
+  return {nil, nil} if x == 0 && sign == 1
+  xb = little_int_to_bytes(x, ED521::BYTE_LEN)
+  x = (-x) % ED521::P if (xb[0] & 1) != sign
   return {nil, nil} unless ED521Curve.on_curve?(x, y)
-  
   {x, y}
 end
 
@@ -1000,160 +857,132 @@ end
 
 def dom5(phflag : UInt8, context : Bytes) : Bytes
   raise "context too long for dom5" if context.size > 255
-  
-  prefix = "SigEd521".to_slice
-  len_byte = Bytes[context.size.to_u8]
-  
-  prefix + Bytes[phflag] + len_byte + context
+  "SigEd521".to_slice + Bytes[phflag, context.size.to_u8] + context
 end
 
 def hash_e521(phflag : UInt8, context : Bytes, x : Bytes) : Bytes
-  dom = dom5(phflag, context)
-  input = dom + x
-  SHAKE256.shake256(input, 132)
+  SHAKE256.shake256(dom5(phflag, context) + x, 132)
 end
 
 # ====================================================================
-# ED521 Key Generation
+# ED521 Key Generation (seed-based)
 # ====================================================================
 
-def generate_private_key : BigInt
-  loop do
-    priv_bytes = Random::Secure.random_bytes(ED521::BYTE_LEN)
-    a = bytes_to_little_int(priv_bytes)
-    return a if a < ED521::N
-  end
+def generate_seed : Bytes
+  Random::Secure.random_bytes(ED521::BYTE_LEN)
 end
 
-def get_public_key(private_key : BigInt) : Tuple(BigInt, BigInt)
-  priv_bytes = little_int_to_bytes(private_key, ED521::BYTE_LEN)
-  ED521Curve.scalar_base_mult(priv_bytes)
+def ed521_expand_key(seed : Bytes) : Tuple(BigInt, Bytes)
+  raise "seed must be #{ED521::BYTE_LEN} bytes" if seed.size != ED521::BYTE_LEN
+  h = SHAKE256.shake256(seed, 132)
+  cl = h[0, ED521::BYTE_LEN].dup
+  cl[0] &= 0xFC_u8
+  cl[ED521::BYTE_LEN - 1] = 0x01_u8
+  {bytes_to_little_int(cl) % ED521::N, h[ED521::BYTE_LEN, ED521::BYTE_LEN]}
+end
+
+def get_public_key(seed : Bytes) : Tuple(BigInt, BigInt)
+  scalar, _ = ed521_expand_key(seed)
+  ED521Curve.scalar_base_mult(little_int_to_bytes(scalar, ED521::BYTE_LEN))
 end
 
 # ====================================================================
-# EdDSA Signature (fiel ao e521.py)
+# EdDSA Signature (seed-based, norm-compliant)
 # ====================================================================
 
-def sign(private_key : BigInt, message : Bytes) : Bytes
+def sign(seed : Bytes, message : Bytes) : Bytes
   byte_len = ED521::BYTE_LEN
-  
-  # 1. prefix = SHAKE256(dom5 || D_le, 132)
-  prefix = hash_e521(0x00_u8, Bytes.empty, little_int_to_bytes(private_key, byte_len))
-  
-  # 2. r = SHAKE256(dom5 || prefix || message, 132) mod N
+  scalar, prefix = ed521_expand_key(seed)
+
   r_bytes = hash_e521(0x00_u8, Bytes.empty, prefix + message)
-  r = bytes_to_little_int(r_bytes) % ED521::N          # <-- SEM truncamento (132 bytes)
-  
-  # 3. R = r*G
+  r = bytes_to_little_int(r_bytes) % ED521::N
+
   rx, ry = ED521Curve.scalar_base_mult(little_int_to_bytes(r, byte_len))
   r_compressed = compress_point(rx, ry)
-  
-  # 4. A = D*G
-  pub_x, pub_y = get_public_key(private_key)
-  a_compressed = compress_point(pub_x, pub_y)
-  
-  # 5. h = SHAKE256(dom5 || R || A || message, 132) mod N
+
+  ax, ay = ED521Curve.scalar_base_mult(little_int_to_bytes(scalar, byte_len))
+  a_compressed = compress_point(ax, ay)
+
   hram_input = r_compressed + a_compressed + message
   hram_hash = hash_e521(0x00_u8, Bytes.empty, hram_input)
-  h = bytes_to_little_int(hram_hash) % ED521::N        # <-- SEM truncamento (132 bytes)
-  
-  # 6. s = (h*D + r) mod N
-  s = (h * private_key + r) % ED521::N
-  
-  # 7. Signature = R_compressed || s_bytes
-  s_bytes = little_int_to_bytes(s, byte_len)
-  r_compressed + s_bytes
+  h = bytes_to_little_int(hram_hash) % ED521::N
+
+  s = (h * scalar + r) % ED521::N
+  r_compressed + little_int_to_bytes(s, byte_len)
 end
 
 def verify(public_x : BigInt, public_y : BigInt, message : Bytes, signature : Bytes) : Bool
   byte_len = ED521::BYTE_LEN
-  
   return false if signature.size != 2 * byte_len
-  
+
   r_compressed = signature[0, byte_len]
   s_bytes = signature[byte_len, byte_len]
-  
+
   rx, ry = decompress_point(r_compressed)
   return false if rx.nil? || ry.nil?
-  
+
   s = bytes_to_little_int(s_bytes)
   return false if s >= ED521::N
-  
+
   a_compressed = compress_point(public_x, public_y)
-  
   hram_input = r_compressed + a_compressed + message
   hram_hash = hash_e521(0x00_u8, Bytes.empty, hram_input)
-  h = bytes_to_little_int(hram_hash) % ED521::N        # <-- SEM truncamento (132 bytes)
-  
+  h = bytes_to_little_int(hram_hash) % ED521::N
+
   sg_x, sg_y = ED521Curve.scalar_base_mult(little_int_to_bytes(s, byte_len))
   ha_x, ha_y = ED521Curve.scalar_mult(public_x, public_y, little_int_to_bytes(h, byte_len))
   rha_x, rha_y = ED521Curve.add(rx, ry, ha_x, ha_y)
-  
+
   constant_time_eq(sg_x, rha_x) && constant_time_eq(sg_y, rha_y)
 end
 
 # ====================================================================
-# Knowledge Proof (ZKP) - Add after signature functions
+# Knowledge Proof (ZKP) (seed-based)
 # ====================================================================
 
-# Generates ZKP proof of private key knowledge
-def prove_knowledge(private_key : BigInt) : Bytes
+def prove_knowledge(seed : Bytes) : Bytes
   byte_len = ED521::BYTE_LEN
-  
-  # Generate random r
+  scalar, _ = ed521_expand_key(seed)
+
   r = loop do
-    r_bytes = Random::Secure.random_bytes(byte_len)
-    r_val = bytes_to_little_int(r_bytes)
+    r_val = bytes_to_little_int(Random::Secure.random_bytes(byte_len))
     break r_val if r_val < ED521::N
   end
-  
-  # Commitment R = r*G
+
   rx, ry = ED521Curve.scalar_base_mult(little_int_to_bytes(r, byte_len))
   r_comp = compress_point(rx, ry)
-  
-  # Public key A
-  pub_x, pub_y = get_public_key(private_key)
-  a_comp = compress_point(pub_x, pub_y)
-  
-  # Challenge c = H(R || A) (Fiat-Shamir)
-  input_data = r_comp + a_comp
-  c_bytes = hash_e521(0x00_u8, Bytes.empty, input_data)
+
+  ax, ay = ED521Curve.scalar_base_mult(little_int_to_bytes(scalar, byte_len))
+  a_comp = compress_point(ax, ay)
+
+  c_bytes = hash_e521(0x00_u8, Bytes.empty, r_comp + a_comp)
   c = bytes_to_little_int(c_bytes[0, byte_len]) % ED521::N
-  
-  # Response s = r + c*a (mod N)
-  s = (r + (c * private_key) % ED521::N) % ED521::N
-  
-  # Proof = R || s
-  s_bytes = little_int_to_bytes(s, byte_len)
-  r_comp + s_bytes
+
+  s = (r + (c * scalar) % ED521::N) % ED521::N
+  r_comp + little_int_to_bytes(s, byte_len)
 end
 
-# Verifies ZKP proof
 def verify_knowledge(public_x : BigInt, public_y : BigInt, proof : Bytes) : Bool
   byte_len = ED521::BYTE_LEN
-  
   return false if proof.size != 2 * byte_len
-  
+
   r_comp = proof[0, byte_len]
   s_bytes = proof[byte_len, byte_len]
-  
-  # Decompress R
+
   rx, ry = decompress_point(r_comp)
   return false if rx.nil? || ry.nil?
-  
+
   s = bytes_to_little_int(s_bytes)
-  
-  # Recalculate c = H(R || A)
+  return false if s >= ED521::N
+
   a_comp = compress_point(public_x, public_y)
-  input_data = r_comp + a_comp
-  c_bytes = hash_e521(0x00_u8, Bytes.empty, input_data)
+  c_bytes = hash_e521(0x00_u8, Bytes.empty, r_comp + a_comp)
   c = bytes_to_little_int(c_bytes[0, byte_len]) % ED521::N
-  
-  # Verify s*G == R + c*A
+
   sg_x, sg_y = ED521Curve.scalar_base_mult(little_int_to_bytes(s, byte_len))
   ca_x, ca_y = ED521Curve.scalar_mult(public_x, public_y, little_int_to_bytes(c, byte_len))
   rca_x, rca_y = ED521Curve.add(rx, ry, ca_x, ca_y)
-  
+
   constant_time_eq(sg_x, rca_x) && constant_time_eq(sg_y, rca_y)
 end
 
@@ -2073,20 +1902,20 @@ end
 # PKCS8 with Curupira192-CBC
 # ====================================================================
 
-def private_key_to_pem_encrypted(private_key : BigInt, password : String) : String
-  ed521_private_to_pem_pkcs8(private_key, password)
+def private_key_to_pem_encrypted(seed : Bytes, password : String) : String
+    ed521_private_to_pem_pkcs8(seed, password)
 end
 
-def private_key_to_pem_unencrypted(private_key : BigInt) : String
-  ed521_private_to_pem_pkcs8(private_key, nil)
+def private_key_to_pem_unencrypted(seed : Bytes) : String
+    ed521_private_to_pem_pkcs8(seed, nil)
 end
 
 def public_key_to_pem(public_x : BigInt, public_y : BigInt) : String
   ed521_public_to_pem(public_x, public_y)
 end
 
-def parse_private_key_pem(pem : String, password : String? = nil) : BigInt
-  parse_ed521_private_key_pem(pem, password)
+def parse_private_key_pem(pem : String, password : String? = nil) : Bytes
+    parse_ed521_private_key_pem(pem, password)
 end
 
 def parse_public_key_pem(pem : String) : Tuple(BigInt, BigInt)
@@ -3675,30 +3504,30 @@ when "ed521"
     
     ensure_dir(File.dirname(config.priv.not_nil!))
     ensure_dir(File.dirname(config.pub.not_nil!))
-    
+
     password = config.password
-    
+
     puts "Generating ED521 key pair..."
-    
-    private_key = generate_private_key
-    pub_x, pub_y = get_public_key(private_key)
-    
+
+    seed = generate_seed
+    pub_x, pub_y = get_public_key(seed)
+
     if password
-      private_pem = private_key_to_pem_encrypted(private_key, password)
-      puts "Private key encrypted with Curupira192-CBC"
+        private_pem = ed521_private_to_pem_pkcs8(seed, password)
+        puts "Private key encrypted with Curupira192-CBC"
     else
-      private_pem = private_key_to_pem_unencrypted(private_key)
+        private_pem = ed521_private_to_pem_pkcs8(seed, nil)
     end
-    
-    public_pem = public_key_to_pem(pub_x, pub_y)
-    
+
+    public_pem = ed521_public_to_pem(pub_x, pub_y)
+
     File.write(config.priv.not_nil!, private_pem)
     File.write(config.pub.not_nil!, public_pem)
-    
+
     puts "OK: ED521 key pair generated:"
     puts "  Private: #{config.priv}" + (password ? " (encrypted)" : "")
     puts "  Public: #{config.pub}"
-    
+
     exit 0
     
   when "sign"
