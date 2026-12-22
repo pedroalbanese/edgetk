@@ -216,7 +216,7 @@ import (
 	"github.com/pedroalbanese/whirlpool"
 	"github.com/pedroalbanese/xoodoo/xoodyak"
 	"github.com/pedroalbanese/xxencode"
-	"github.com/pedroalbanese/m511"
+	"github.com/pedroalbanese/m511/fiat"
 	"github.com/zeebo/blake3"
 
 	"github.com/trailofbits/lms-go/lms/common"
@@ -379,7 +379,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.30-alpha  16 Dec 2026")
+		fmt.Println("EDGE Toolkit v1.5.31  22 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -18442,7 +18442,7 @@ Subcommands:
 		case *m511.PublicKey:
 			publicKey := publicInterface.(*m511.PublicKey)
 			curve := publicKey.Curve
-			fmt.Printf("M-511 (%v-bit)\n", curve.Params().BitSize)
+			fmt.Printf("M-511 (%v-bit)\n", curve.BitSize)
 		case *kg.PublicKey:
 			publicKey := publicInterface.(*kg.PublicKey)
 			curve := publicKey.Curve
@@ -19450,14 +19450,14 @@ Subcommands:
 			public := pem.EncodeToMemory(block)
 			fmt.Printf(string(public))
 
-			fmt.Printf("Public-Key: (%v-bit)\n", curve.Params().BitSize)
+			fmt.Printf("Public-Key: (%v-bit)\n", curve.BitSize)
 			compressed := curve.CompressPoint(publicKey.X, publicKey.Y)
 
 			splitz := SplitSubN(hex.EncodeToString(compressed), 2)
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
 				fmt.Printf("    %-10s\n", strings.ReplaceAll(chunk, " ", ":"))
 			}
-			fmt.Printf("Curve: %s\n", publicKey.Curve.Params().Name)
+			fmt.Printf("Curve: %s\n", publicKey.Curve.Name)
 		} else if strings.ToUpper(*alg) == "KG" {
 			publicKey := publicInterface.(*kg.PublicKey)
 			curve := publicKey.Curve
@@ -20154,8 +20154,6 @@ Subcommands:
 				os.Exit(0)
 			}
 			fmt.Printf(string(privPEM))
-			
-			// Inverte os bytes de privKey.D (66 bytes)
 			hexD := hex.EncodeToString(privKey.D[:])
 			
 			if len(hexD) < 132 {
@@ -20205,14 +20203,14 @@ Subcommands:
 				os.Exit(0)
 			}
 			fmt.Printf(string(privPEM))
-			d := privKey.D.Bytes()
+			d := privKey.D[:]
 
 			hexD := hex.EncodeToString(d)
 			if len(hexD) < 128 {
 				hexD = hexD + strings.Repeat("0", 128-len(hexD))
 			}
 
-			fmt.Printf("Private-Key: (%v-bit)\n", curve.Params().BitSize)
+			fmt.Printf("Private-Key: (%v-bit)\n", curve.BitSize)
 			fmt.Printf("priv: \n")
 			splitz := SplitSubN(hexD, 2)
 			for _, chunk := range split(strings.Trim(fmt.Sprint(splitz), "[]"), 45) {
@@ -20235,7 +20233,7 @@ Subcommands:
 			if err != nil {
 				log.Fatal(err)
 			}
-			fmt.Printf("Curve: %s\n", publicKey.Curve.Params().Name)
+			fmt.Printf("Curve: %s\n", publicKey.Curve.Name)
 			skid := sha3.Sum256(spki.SubjectPublicKey.Bytes)
 			fmt.Printf("\nKeyID: %x \n", skid[:20])
 		} else if strings.ToUpper(*alg) == "KG" {
@@ -26403,7 +26401,7 @@ func printKeyDetails(block *pem.Block) {
 		fmt.Fprintf(os.Stderr, "E-521 (%v-bit)\n", 521)
 	case *m511.PublicKey:
 		publicKey := publicInterface.(*m511.PublicKey)
-		fmt.Fprintf(os.Stderr, "M-511 (%v-bit)\n", publicKey.Curve.Params().BitSize)
+		fmt.Fprintf(os.Stderr, "M-511 (%v-bit)\n", publicKey.Curve.BitSize)
 	case *kg.PublicKey:
 		publicKey := publicInterface.(*kg.PublicKey)
 		fmt.Fprintf(os.Stderr, "KG (%v-bit)\n", publicKey.Curve.Params().BitSize)
