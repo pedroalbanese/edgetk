@@ -73,7 +73,7 @@ require (
 	github.com/pedroalbanese/luffa v0.0.0-20240518171333-cf7dac6a64ae
 	github.com/pedroalbanese/lyra2re v0.0.0-20240520232624-5764a75dde63
 	github.com/pedroalbanese/lyra2rev2 v0.0.0-20240608181906-fe968f886565
-	github.com/pedroalbanese/m511 v0.1.1
+	github.com/pedroalbanese/m511 v0.1.2
 	github.com/pedroalbanese/magenta v0.0.0-20241208214047-a79e5e9ef277
 	github.com/pedroalbanese/makwa-go v0.0.0-20240816162209-f803984910a2
 	github.com/pedroalbanese/mars v0.0.0-20240325185557-fe8b863ed824

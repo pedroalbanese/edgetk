@@ -155,8 +155,8 @@ github.com/pedroalbanese/lyra2re v0.0.0-20240520232624-5764a75dde63 h1:+XEkoqqSw
 github.com/pedroalbanese/lyra2re v0.0.0-20240520232624-5764a75dde63/go.mod h1:bEuOFddm39XiU3VS0N/TBoh2xf87TTpfTyFdF2bsyqk=
 github.com/pedroalbanese/lyra2rev2 v0.0.0-20240608181906-fe968f886565 h1:KQMsPhBYq2xc6c7vt66FZKyhLn+kMDdb0RUOinCZPLE=
 github.com/pedroalbanese/lyra2rev2 v0.0.0-20240608181906-fe968f886565/go.mod h1:WzQCkJ6PKTEVXLB2crTSC5vlTzT8oWiokrv2ktSScGI=
-github.com/pedroalbanese/m511 v0.1.1 h1:fk3FFIVAxfOxh43bqcRWUyA5Sl8ZeSxxR5fEW+WkLyA=
-github.com/pedroalbanese/m511 v0.1.1/go.mod h1:MXrNHu5aDNbTrZCjdwnmH3ljWPsm1l+QeUJg4xu3bZQ=
+github.com/pedroalbanese/m511 v0.1.2 h1:3SJLXenhgoKMPSaCbEhsbLpNvUGav08BCN8+r6IbB0o=
+github.com/pedroalbanese/m511 v0.1.2/go.mod h1:MXrNHu5aDNbTrZCjdwnmH3ljWPsm1l+QeUJg4xu3bZQ=
 github.com/pedroalbanese/magenta v0.0.0-20241208214047-a79e5e9ef277 h1:aFEpvTY/438+a6hvI1yk3l+VamidGgKJ6BUENwbsM9Y=
 github.com/pedroalbanese/magenta v0.0.0-20241208214047-a79e5e9ef277/go.mod h1:ebf40cDfhkGdDrbzvYGLjAND6H4Z53TfVeRxSENbWrg=
 github.com/pedroalbanese/makwa-go v0.0.0-20240816162209-f803984910a2 h1:AyAUVVlkouW2SuTEb41FYda0fedppRFIzrH82s/o9n8=
