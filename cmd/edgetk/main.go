@@ -379,7 +379,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		fmt.Println("EDGE Toolkit v1.5.31  22 Dec 2026")
+		fmt.Println("EDGE Toolkit v1.5.33  29 Dec 2026")
 	}
 
 	if len(os.Args) < 2 {
@@ -20676,33 +20676,26 @@ Subcommands:
 			log.Fatal("Failed to parse certificate:", err)
 		}
 
-		if fmt.Sprintf("%s", certa.SignatureAlgorithm) == "0" {
-			// Pode ser ML-DSA, E-521 ou GOST2012
-			certaStd, err := x509.ParseCertificate(certPemBlock.Bytes)
-			if err == nil {
-				if _, ok := certaStd.PublicKey.(*mldsa.PublicKey); ok {
-					*alg = "ML-DSA"
-				}
+		// Determinar algoritmo com base no PublicKeyAlgorithm retornado por smx509
+		switch certa.PublicKeyAlgorithm {
+		case smx509.PKMLDSA44, smx509.PKMLDSA65, smx509.PKMLDSA87:
+			*alg = "ML-DSA"
+		case smx509.ECDSA:
+			if pub, ok := certa.PublicKey.(*ecdsa.PublicKey); ok && pub.Curve == sm2.P256() {
+				*alg = "SM2"
+			} else {
+				*alg = "EC"
 			}
-			if *alg != "ML-DSA" {
-				if _, err := e521.ParsePublicKey(certa.RawSubjectPublicKeyInfo); err == nil {
-					*alg = "E-521"
-				} else {
-					*alg = "GOST2012"
-				}
-			}
-		} else {
-			switch certa.PublicKey.(type) {
-			case *ecdsa.PublicKey:
-				if pub, ok := certa.PublicKey.(*ecdsa.PublicKey); ok && pub.Curve == sm2.P256() {
-					*alg = "SM2"
-				} else {
-					*alg = "EC"
-				}
-			case *rsa.PublicKey:
-				*alg = "RSA"
-			case ed25519.PublicKey:
-				*alg = "ED25519"
+		case smx509.RSA:
+			*alg = "RSA"
+		case smx509.Ed25519:
+			*alg = "ED25519"
+		default:
+			// Fallback para algoritmos que smx509 não reconhece (E-521, GOST2012)
+			if _, err := e521.ParsePublicKey(certa.RawSubjectPublicKeyInfo); err == nil {
+				*alg = "E-521"
+			} else {
+				*alg = "GOST2012"
 			}
 		}
 
